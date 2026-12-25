@@ -8,7 +8,9 @@ refresh-token authentication over `httpx` avoids fragile gRPC backtracking while
 remaining 100% aligned with documented Google Ads API endpoints and headers.
 """
 
+import hashlib
 import logging
+import threading
 import time
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
@@ -29,6 +31,11 @@ logger = logging.getLogger(__name__)
 
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_ADS_REST_BASE = "https://googleads.googleapis.com"
+TOKEN_REFRESH_BUFFER_SECONDS = 30.0
+MAX_RETRY_AFTER_SECONDS = 10.0
+
+_TOKEN_CACHE_LOCK = threading.Lock()
+_SHARED_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 
 MONTH_MAP: dict[str, int] = {
     "JANUARY": 1,
@@ -79,7 +86,11 @@ def _parse_month(value: Any) -> Optional[int]:
 
 
 class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
-    """Official Google Ads REST API v26 adapter for KeywordPlanIdeaService."""
+    """Official Google Ads REST API v26 adapter for KeywordPlanIdeaService.
+
+    Strictly read-only: only calls generateKeywordIdeas and
+    generateKeywordHistoricalMetrics. Never creates, modifies, or deletes campaigns.
+    """
 
     PROVIDER_NAME = "google_ads_api"
 
@@ -92,6 +103,65 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
         self._http_client = http_client
         self._cached_access_token: Optional[str] = None
         self._token_expires_at: float = 0.0
+
+    def _token_cache_key(self) -> str:
+        """Compute non-reversible cache key for shared OAuth token reuse."""
+        raw = f"{self.settings.google_ads_client_id.strip()}:{self.settings.google_ads_refresh_token.strip()}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _read_cached_token(self, now: float) -> Optional[str]:
+        if self._cached_access_token and now < (self._token_expires_at - TOKEN_REFRESH_BUFFER_SECONDS):
+            return self._cached_access_token
+        if self._http_client is not None:
+            return None
+        key = self._token_cache_key()
+        with _TOKEN_CACHE_LOCK:
+            entry = _SHARED_TOKEN_CACHE.get(key)
+            if entry:
+                token, expires_at = entry
+                if now < (expires_at - TOKEN_REFRESH_BUFFER_SECONDS):
+                    self._cached_access_token = token
+                    self._token_expires_at = expires_at
+                    return token
+        return None
+
+    def _store_cached_token(self, token: str, expires_at: float) -> None:
+        self._cached_access_token = token
+        self._token_expires_at = expires_at
+        if self._http_client is not None:
+            return
+        key = self._token_cache_key()
+        with _TOKEN_CACHE_LOCK:
+            _SHARED_TOKEN_CACHE[key] = (token, expires_at)
+
+    def _invalidate_cached_token(self) -> None:
+        self._cached_access_token = None
+        self._token_expires_at = 0.0
+        if self._http_client is not None:
+            return
+        key = self._token_cache_key()
+        with _TOKEN_CACHE_LOCK:
+            _SHARED_TOKEN_CACHE.pop(key, None)
+
+    def get_connection_status(self) -> dict[str, Any]:
+        """Return non-secret Google Ads configuration and token-cache status."""
+        now = time.monotonic()
+        cached_token = self._read_cached_token(now)
+        token_ttl = max(0, int(self._token_expires_at - now)) if cached_token else 0
+        customer_id = self.settings.normalized_google_ads_customer_id
+        masked_customer = (
+            f"***{customer_id[-4:]}" if len(customer_id) >= 4 else ("configured" if customer_id else None)
+        )
+        return {
+            "configured": self.settings.google_ads_configured,
+            "api_version": self.settings.google_ads_api_version,
+            "customer_id_masked": masked_customer,
+            "developer_token_configured": self.settings.google_ads_has_developer_token,
+            "mcc_login_customer_id_configured": self.settings.google_ads_has_login_customer_id,
+            "access_token_cached": bool(cached_token),
+            "access_token_expires_in_seconds": token_ttl if cached_token else None,
+            "read_only_mode": True,
+        }
 
     def _redact(self, text: str) -> str:
         """Scrub configured secrets from any message before logging or raising."""
@@ -120,11 +190,13 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
             return self._http_client
         return httpx.Client(timeout=float(self.settings.google_ads_timeout_seconds))
 
-    def _get_access_token(self, client: httpx.Client) -> str:
+    def _get_access_token_with_meta(self, client: httpx.Client) -> tuple[str, bool]:
         now = time.monotonic()
-        if self._cached_access_token and now < (self._token_expires_at - 30):
-            return self._cached_access_token
+        cached = self._read_cached_token(now)
+        if cached:
+            return cached, True
 
+        logger.info("Refreshing Google Ads OAuth 2.0 access token via refresh token")
         try:
             resp = client.post(
                 OAUTH_TOKEN_URL,
@@ -180,9 +252,13 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
             )
 
         expires_in = _safe_int(data.get("expires_in")) or 3600
-        self._cached_access_token = access_token
-        self._token_expires_at = now + expires_in
-        return access_token
+        self._store_cached_token(access_token, now + expires_in)
+        logger.info("Google Ads OAuth 2.0 access token cached (expires_in=%ds)", expires_in)
+        return access_token, False
+
+    def _get_access_token(self, client: httpx.Client) -> str:
+        token, _ = self._get_access_token_with_meta(client)
+        return token
 
     def _extract_error_detail(self, resp: httpx.Response) -> str:
         try:
@@ -205,13 +281,25 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
     def _build_headers(self, access_token: str) -> dict[str, str]:
         headers = {
             "Authorization": f"Bearer {access_token}",
-            "developer-token": self.settings.google_ads_developer_token.strip(),
             "Content-Type": "application/json",
         }
+        dev_token = self.settings.google_ads_developer_token.strip()
+        if dev_token:
+            headers["developer-token"] = dev_token
         login_id = self.settings.normalized_google_ads_login_customer_id
         if login_id:
             headers["login-customer-id"] = login_id
         return headers
+
+    def _compute_backoff(self, attempt: int, resp: Optional[httpx.Response] = None) -> float:
+        if resp is not None:
+            retry_after = resp.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    return min(MAX_RETRY_AFTER_SECONDS, max(0.25, float(retry_after)))
+                except ValueError:
+                    pass
+        return min(4.0, 0.5 * (2**attempt))
 
     def _post_with_retries(
         self,
@@ -220,14 +308,17 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
     ) -> dict[str, Any]:
         self._require_configured()
         attempts = max(1, self.settings.google_ads_max_retries + 1)
+        refreshed_on_401 = False
 
         owns_client = self._http_client is None
         client = self._client_ctx()
         try:
             last_error: Optional[AdapterError] = None
-            for attempt in range(attempts):
+            attempt = 0
+            while attempt < attempts:
+                used_cached_token = False
                 try:
-                    token = self._get_access_token(client)
+                    token, used_cached_token = self._get_access_token_with_meta(client)
                     resp = client.post(
                         url,
                         headers=self._build_headers(token),
@@ -237,7 +328,8 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
                     last_error = exc
                     if not exc.retryable or attempt + 1 >= attempts:
                         raise
-                    time.sleep(min(4.0, 0.5 * (2**attempt)))
+                    time.sleep(self._compute_backoff(attempt))
+                    attempt += 1
                     continue
                 except httpx.TimeoutException as exc:
                     last_error = AdapterError(
@@ -249,7 +341,8 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
                     )
                     if attempt + 1 >= attempts:
                         raise last_error from exc
-                    time.sleep(min(4.0, 0.5 * (2**attempt)))
+                    time.sleep(self._compute_backoff(attempt))
+                    attempt += 1
                     continue
                 except httpx.RequestError as exc:
                     last_error = AdapterError(
@@ -261,7 +354,8 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
                     )
                     if attempt + 1 >= attempts:
                         raise last_error from exc
-                    time.sleep(min(4.0, 0.5 * (2**attempt)))
+                    time.sleep(self._compute_backoff(attempt))
+                    attempt += 1
                     continue
 
                 if resp.status_code == 200:
@@ -269,7 +363,11 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
 
                 detail = self._extract_error_detail(resp)
                 if resp.status_code == 401:
-                    self._cached_access_token = None
+                    self._invalidate_cached_token()
+                    if used_cached_token and not refreshed_on_401:
+                        refreshed_on_401 = True
+                        logger.info("Google Ads API returned 401 for cached token; refreshing and retrying once")
+                        continue
                     raise AdapterError(
                         f"Google Ads API authentication failed: {detail}",
                         provider=self.PROVIDER_NAME,
@@ -278,7 +376,7 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
                     )
                 if resp.status_code == 403:
                     raise AdapterError(
-                        f"Google Ads API permission denied (check developer token access level): {detail}",
+                        f"Google Ads API permission denied: {detail}",
                         provider=self.PROVIDER_NAME,
                         code="permission_denied",
                         status_code=403,
@@ -293,7 +391,10 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
                     )
                     if attempt + 1 >= attempts:
                         raise last_error
-                    time.sleep(min(4.0, 0.5 * (2**attempt)))
+                    wait_s = self._compute_backoff(attempt, resp)
+                    logger.warning("Google Ads API rate-limited (429); retrying in %.2fs", wait_s)
+                    time.sleep(wait_s)
+                    attempt += 1
                     continue
                 if resp.status_code >= 500:
                     last_error = AdapterError(
@@ -305,7 +406,8 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
                     )
                     if attempt + 1 >= attempts:
                         raise last_error
-                    time.sleep(min(4.0, 0.5 * (2**attempt)))
+                    time.sleep(self._compute_backoff(attempt))
+                    attempt += 1
                     continue
 
                 raise AdapterError(
@@ -370,10 +472,10 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
             raw_payload=raw_item,
         )
 
-    def generate_keyword_ideas(
+    def generate_keyword_ideas_page(
         self, request: GoogleAdsKeywordRequest
-    ) -> list[GoogleAdsKeywordMetricResult]:
-        """Call KeywordPlanIdeaService:generateKeywordIdeas via official REST API."""
+    ) -> tuple[list[GoogleAdsKeywordMetricResult], Optional[str]]:
+        """Call KeywordPlanIdeaService:generateKeywordIdeas for a single page."""
         customer_id = self.settings.normalized_google_ads_customer_id
         version = self.settings.google_ads_api_version
         url = f"{GOOGLE_ADS_REST_BASE}/{version}/customers/{customer_id}:generateKeywordIdeas"
@@ -386,6 +488,8 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
             "pageSize": request.page_size,
             "keywordSeed": {"keywords": request.keywords},
         }
+        if request.page_token:
+            body["pageToken"] = request.page_token
 
         data = self._post_with_retries(url, body)
         results: list[GoogleAdsKeywordMetricResult] = []
@@ -403,7 +507,28 @@ class GoogleAdsAdapter(BaseKeywordPlannerAdapter):
                     raw_item=item,
                 )
             )
-        return results
+        next_page_token = data.get("nextPageToken") or None
+        return results, next_page_token
+
+    def generate_keyword_ideas(
+        self, request: GoogleAdsKeywordRequest
+    ) -> list[GoogleAdsKeywordMetricResult]:
+        """Call KeywordPlanIdeaService:generateKeywordIdeas via official REST API with pagination."""
+        all_results: list[GoogleAdsKeywordMetricResult] = []
+        page_token = request.page_token
+        pages_fetched = 0
+        max_pages = max(1, request.max_pages)
+
+        while pages_fetched < max_pages:
+            page_req = request.model_copy(update={"page_token": page_token, "max_pages": 1})
+            page_results, next_token = self.generate_keyword_ideas_page(page_req)
+            all_results.extend(page_results)
+            pages_fetched += 1
+            if not next_token:
+                break
+            page_token = next_token
+
+        return all_results
 
     def get_historical_metrics(
         self, request: GoogleAdsKeywordRequest

@@ -214,6 +214,7 @@ export const KeywordDetailDrawer: React.FC<KeywordDetailDrawerProps> = ({
                           <th className="px-3 py-2 font-medium">Location</th>
                           <th className="px-3 py-2 font-medium">Avg Searches</th>
                           <th className="px-3 py-2 font-medium">Competition</th>
+                          <th className="px-3 py-2 font-medium">Top Bid Est.</th>
                           <th className="px-3 py-2 font-medium">Trends (0–100)</th>
                           <th className="px-3 py-2 font-medium">Source & Provenance</th>
                         </tr>
@@ -233,6 +234,20 @@ export const KeywordDetailDrawer: React.FC<KeywordDetailDrawerProps> = ({
                             <td className="px-3 py-2 text-slate-700">
                               {m.competition_level || "Unavailable"}
                               {m.competition_index !== null ? ` (${m.competition_index})` : ""}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-slate-700 tabular-nums">
+                              {m.low_top_of_page_bid_micros !== null ||
+                              m.high_top_of_page_bid_micros !== null
+                                ? `${
+                                    m.low_top_of_page_bid_micros !== null
+                                      ? `₹${(m.low_top_of_page_bid_micros / 1_000_000).toFixed(2)}`
+                                      : "—"
+                                  } – ${
+                                    m.high_top_of_page_bid_micros !== null
+                                      ? `₹${(m.high_top_of_page_bid_micros / 1_000_000).toFixed(2)}`
+                                      : "—"
+                                  }`
+                                : "Unavailable"}
                             </td>
                             <td className="px-3 py-2 text-slate-800">
                               {m.trend_interest !== null ? `${m.trend_interest}/100` : "Unavailable"}

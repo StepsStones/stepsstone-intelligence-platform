@@ -50,6 +50,16 @@ class GoogleAdsKeywordRequest(BaseModel):
     keyword_plan_network: str = Field(default="GOOGLE_SEARCH")
     include_adult_keywords: bool = Field(default=False)
     page_size: int = Field(default=100, ge=1, le=10000)
+    page_token: Optional[str] = Field(
+        default=None,
+        description="Optional nextPageToken from a previous generateKeywordIdeas response.",
+    )
+    max_pages: int = Field(
+        default=1,
+        ge=1,
+        le=20,
+        description="Maximum pages to follow when paginating generateKeywordIdeas.",
+    )
 
 
 class GoogleAdsKeywordMetricResult(BaseModel):

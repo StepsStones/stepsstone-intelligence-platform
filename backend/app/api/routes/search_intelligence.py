@@ -18,12 +18,20 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.models.infrastructure import MonitoredLocation
 from app.schemas.search_intelligence import (
+    GoogleAdsHistoricalMetricsRequest,
+    GoogleAdsHistoricalMetricsResponse,
+    GoogleAdsKeywordIdeasRequest,
+    GoogleAdsKeywordIdeasResponse,
+    GoogleAdsKeywordResultRead,
+    GoogleAdsStatusResponse,
     KeywordCreateRequest,
     KeywordDetailResponse,
     KeywordRead,
     KeywordResearchRunRead,
     KeywordUpdateRequest,
+    MonthlySearchVolumeRead,
     PaginatedKeywordsResponse,
     PaginatedMetricsResponse,
     PaginatedReportsResponse,
@@ -36,6 +44,17 @@ from app.schemas.search_intelligence import (
     SearchSummaryResponse,
 )
 from app.services.search_intelligence import query_service
+from app.services.search_intelligence.adapters.base import (
+    AdapterError,
+    GoogleAdsKeywordMetricResult,
+    GoogleAdsKeywordRequest,
+)
+from app.services.search_intelligence.adapters.google_ads_adapter import GoogleAdsAdapter
+from app.services.search_intelligence.collection_service import (
+    DEFAULT_CHENNAI_GEO_TARGET,
+    persist_google_ads_results,
+    resolve_geo_target_for_location,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -333,3 +352,191 @@ def run_search_analysis(
         payload.analysis_period,
     )
     return query_service.run_ai_analysis(db, payload, settings=settings)
+
+
+# ---------------------------------------------------------------------------
+# Google Ads REST API v26 Direct Keyword Research (Read-Only)
+# ---------------------------------------------------------------------------
+
+
+def _resolve_location_and_geos(
+    db: Session,
+    *,
+    location_id: Optional[int],
+    geo_target_constants: Optional[list[str]],
+) -> tuple[Optional[MonitoredLocation], list[str]]:
+    location: Optional[MonitoredLocation] = None
+    if location_id is not None:
+        location = db.get(MonitoredLocation, location_id)
+        if location is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Monitored location {location_id} not found.",
+            )
+
+    if geo_target_constants:
+        geos = [g.strip() for g in geo_target_constants if g and g.strip()]
+    elif location is not None:
+        geos = [resolve_geo_target_for_location(location)]
+    else:
+        geos = [DEFAULT_CHENNAI_GEO_TARGET]
+
+    return location, geos
+
+
+def _to_google_ads_result_read(item: GoogleAdsKeywordMetricResult) -> GoogleAdsKeywordResultRead:
+    return GoogleAdsKeywordResultRead(
+        keyword=item.keyword,
+        close_variants=item.close_variants,
+        average_monthly_searches=item.average_monthly_searches,
+        competition_level=item.competition_level,
+        competition_index=item.competition_index,
+        low_top_of_page_bid_micros=item.low_top_of_page_bid_micros,
+        high_top_of_page_bid_micros=item.high_top_of_page_bid_micros,
+        monthly_volumes=[
+            MonthlySearchVolumeRead(
+                year=mv.year,
+                month=mv.month,
+                search_period=mv.search_period,
+                monthly_searches=mv.monthly_searches,
+            )
+            for mv in item.monthly_volumes
+        ],
+        source_type=item.source_type,
+        provenance=item.provenance,
+    )
+
+
+@router.get(
+    "/google-ads/status",
+    response_model=GoogleAdsStatusResponse,
+    summary="Get non-secret Google Ads REST API v26 connection status",
+)
+def get_google_ads_status(
+    settings: Settings = Depends(get_settings),
+) -> GoogleAdsStatusResponse:
+    """Return Google Ads configuration and OAuth token cache status without exposing secrets."""
+    adapter = GoogleAdsAdapter(settings=settings)
+    return GoogleAdsStatusResponse(**adapter.get_connection_status())
+
+
+@router.post(
+    "/google-ads/keyword-ideas",
+    response_model=GoogleAdsKeywordIdeasResponse,
+    summary="Generate Chennai/locality-wise keyword ideas via Google Ads API v26",
+)
+def generate_google_ads_keyword_ideas(
+    payload: GoogleAdsKeywordIdeasRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> GoogleAdsKeywordIdeasResponse:
+    """Read-only KeywordPlanIdeaService.generateKeywordIdeas with pagination and optional DB persistence."""
+    location, geos = _resolve_location_and_geos(
+        db,
+        location_id=payload.location_id,
+        geo_target_constants=payload.geo_target_constants,
+    )
+    adapter = GoogleAdsAdapter(settings=settings)
+    req = GoogleAdsKeywordRequest(
+        keywords=[k.strip() for k in payload.keywords if k.strip()],
+        geo_target_constants=geos,
+        language_constant=payload.language_constant,
+        keyword_plan_network=payload.keyword_plan_network,
+        include_adult_keywords=payload.include_adult_keywords,
+        page_size=payload.page_size,
+        page_token=payload.page_token,
+        max_pages=payload.max_pages,
+    )
+
+    try:
+        all_results: list[GoogleAdsKeywordMetricResult] = []
+        next_token: Optional[str] = req.page_token
+        pages_fetched = 0
+        while pages_fetched < req.max_pages:
+            page_req = req.model_copy(update={"page_token": next_token, "max_pages": 1})
+            page_items, next_token = adapter.generate_keyword_ideas_page(page_req)
+            all_results.extend(page_items)
+            pages_fetched += 1
+            if not next_token:
+                break
+    except AdapterError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    keywords_created = 0
+    metrics_saved = 0
+    duplicates_skipped = 0
+    if payload.persist:
+        target_loc = location
+        if target_loc is None:
+            target_loc = db.query(MonitoredLocation).order_by(MonitoredLocation.id.asc()).first()
+        if target_loc is not None and all_results:
+            keywords_created, metrics_saved, duplicates_skipped = persist_google_ads_results(
+                db,
+                all_results,
+                location=target_loc,
+            )
+            db.commit()
+
+    return GoogleAdsKeywordIdeasResponse(
+        items=[_to_google_ads_result_read(r) for r in all_results],
+        next_page_token=next_token,
+        total_returned=len(all_results),
+        geo_target_constants=geos,
+        keywords_created=keywords_created,
+        metrics_saved=metrics_saved,
+        duplicates_skipped=duplicates_skipped,
+    )
+
+
+@router.post(
+    "/google-ads/historical-metrics",
+    response_model=GoogleAdsHistoricalMetricsResponse,
+    summary="Fetch Chennai/locality-wise historical keyword metrics via Google Ads API v26",
+)
+def get_google_ads_historical_metrics(
+    payload: GoogleAdsHistoricalMetricsRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> GoogleAdsHistoricalMetricsResponse:
+    """Read-only KeywordPlanIdeaService.generateKeywordHistoricalMetrics with optional DB persistence."""
+    location, geos = _resolve_location_and_geos(
+        db,
+        location_id=payload.location_id,
+        geo_target_constants=payload.geo_target_constants,
+    )
+    adapter = GoogleAdsAdapter(settings=settings)
+    req = GoogleAdsKeywordRequest(
+        keywords=[k.strip() for k in payload.keywords if k.strip()],
+        geo_target_constants=geos,
+        language_constant=payload.language_constant,
+        keyword_plan_network=payload.keyword_plan_network,
+    )
+
+    try:
+        results = adapter.get_historical_metrics(req)
+    except AdapterError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    keywords_created = 0
+    metrics_saved = 0
+    duplicates_skipped = 0
+    if payload.persist:
+        target_loc = location
+        if target_loc is None:
+            target_loc = db.query(MonitoredLocation).order_by(MonitoredLocation.id.asc()).first()
+        if target_loc is not None and results:
+            keywords_created, metrics_saved, duplicates_skipped = persist_google_ads_results(
+                db,
+                results,
+                location=target_loc,
+            )
+            db.commit()
+
+    return GoogleAdsHistoricalMetricsResponse(
+        items=[_to_google_ads_result_read(r) for r in results],
+        total_returned=len(results),
+        geo_target_constants=geos,
+        keywords_created=keywords_created,
+        metrics_saved=metrics_saved,
+        duplicates_skipped=duplicates_skipped,
+    )

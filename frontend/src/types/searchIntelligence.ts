@@ -36,6 +36,8 @@ export interface KeywordMetricRead {
   average_monthly_searches: number | null;
   competition_level: string | null;
   competition_index: string | number | null;
+  low_top_of_page_bid_micros: number | null;
+  high_top_of_page_bid_micros: number | null;
   trend_interest: string | number | null;
   source_type: string;
   provenance: string;
@@ -227,4 +229,54 @@ export interface GlobalSearchAnalysisFilters {
   keywordType: KeywordTailType;
   sourceType: string;
   category: string;
+}
+
+export interface GoogleAdsStatusResponse {
+  configured: boolean;
+  api_version: string;
+  customer_id_masked: string | null;
+  developer_token_configured: boolean;
+  mcc_login_customer_id_configured: boolean;
+  access_token_cached: boolean;
+  access_token_expires_in_seconds: number | null;
+  read_only_mode: boolean;
+}
+
+export interface MonthlySearchVolumeRead {
+  year: number;
+  month: number;
+  search_period: string;
+  monthly_searches: number | null;
+}
+
+export interface GoogleAdsKeywordResultRead {
+  keyword: string;
+  close_variants: string[];
+  average_monthly_searches: number | null;
+  competition_level: string | null;
+  competition_index: string | number | null;
+  low_top_of_page_bid_micros: number | null;
+  high_top_of_page_bid_micros: number | null;
+  monthly_volumes: MonthlySearchVolumeRead[];
+  source_type: string;
+  provenance: string;
+}
+
+export interface GoogleAdsKeywordIdeasResponse {
+  items: GoogleAdsKeywordResultRead[];
+  next_page_token: string | null;
+  total_returned: number;
+  geo_target_constants: string[];
+  keywords_created: number;
+  metrics_saved: number;
+  duplicates_skipped: number;
+}
+
+export interface GoogleAdsHistoricalMetricsResponse {
+  items: GoogleAdsKeywordResultRead[];
+  total_returned: number;
+  geo_target_constants: string[];
+  keywords_created: number;
+  metrics_saved: number;
+  duplicates_skipped: number;
 }
