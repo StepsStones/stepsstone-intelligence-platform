@@ -65,6 +65,8 @@ class KeywordMetricRead(BaseModel):
     average_monthly_searches: Optional[int] = None
     competition_level: Optional[str] = None
     competition_index: Optional[Decimal] = None
+    low_top_of_page_bid_micros: Optional[int] = None
+    high_top_of_page_bid_micros: Optional[int] = None
     trend_interest: Optional[Decimal] = None
     source_type: str
     provenance: str
@@ -220,3 +222,97 @@ class SearchAnalysisRunResponse(BaseModel):
     keyword_analyses_saved: int
     keyword_analyses_updated: int
     token_usage: Optional[TokenUsageRead] = None
+
+
+# ---------------------------------------------------------------------------
+# Google Ads REST API v26 Status & Direct Keyword Research Schemas
+# ---------------------------------------------------------------------------
+
+
+class GoogleAdsStatusResponse(BaseModel):
+    configured: bool
+    api_version: str
+    customer_id_masked: Optional[str] = None
+    developer_token_configured: bool
+    mcc_login_customer_id_configured: bool
+    access_token_cached: bool
+    access_token_expires_in_seconds: Optional[int] = None
+    read_only_mode: bool = True
+
+
+class MonthlySearchVolumeRead(BaseModel):
+    year: int
+    month: int
+    search_period: str
+    monthly_searches: Optional[int] = None
+
+
+class GoogleAdsKeywordResultRead(BaseModel):
+    keyword: str
+    close_variants: list[str] = Field(default_factory=list)
+    average_monthly_searches: Optional[int] = None
+    competition_level: Optional[str] = None
+    competition_index: Optional[Decimal] = None
+    low_top_of_page_bid_micros: Optional[int] = None
+    high_top_of_page_bid_micros: Optional[int] = None
+    monthly_volumes: list[MonthlySearchVolumeRead] = Field(default_factory=list)
+    source_type: str
+    provenance: str
+
+
+class GoogleAdsKeywordIdeasRequest(BaseModel):
+    keywords: list[str] = Field(..., min_length=1, max_length=20)
+    location_id: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Optional monitored Chennai location ID to resolve geo target & persist against.",
+    )
+    geo_target_constants: Optional[list[str]] = Field(
+        default=None,
+        description="Override Google Ads geo target constants (defaults to location geo or Chennai).",
+    )
+    language_constant: str = Field(default="languageConstants/1000")
+    keyword_plan_network: str = Field(default="GOOGLE_SEARCH")
+    include_adult_keywords: bool = Field(default=False)
+    page_size: int = Field(default=25, ge=1, le=1000)
+    page_token: Optional[str] = None
+    max_pages: int = Field(default=1, ge=1, le=10)
+    persist: bool = Field(
+        default=False,
+        description="When true, persist returned keyword ideas and monthly metrics into PostgreSQL.",
+    )
+
+
+class GoogleAdsKeywordIdeasResponse(BaseModel):
+    items: list[GoogleAdsKeywordResultRead]
+    next_page_token: Optional[str] = None
+    total_returned: int
+    geo_target_constants: list[str]
+    keywords_created: int = 0
+    metrics_saved: int = 0
+    duplicates_skipped: int = 0
+
+
+class GoogleAdsHistoricalMetricsRequest(BaseModel):
+    keywords: list[str] = Field(..., min_length=1, max_length=200)
+    location_id: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Optional monitored Chennai location ID to resolve geo target & persist against.",
+    )
+    geo_target_constants: Optional[list[str]] = None
+    language_constant: str = Field(default="languageConstants/1000")
+    keyword_plan_network: str = Field(default="GOOGLE_SEARCH")
+    persist: bool = Field(
+        default=False,
+        description="When true, persist returned historical metrics into PostgreSQL.",
+    )
+
+
+class GoogleAdsHistoricalMetricsResponse(BaseModel):
+    items: list[GoogleAdsKeywordResultRead]
+    total_returned: int
+    geo_target_constants: list[str]
+    keywords_created: int = 0
+    metrics_saved: int = 0
+    duplicates_skipped: int = 0

@@ -1,4 +1,7 @@
 import type {
+  GoogleAdsHistoricalMetricsResponse,
+  GoogleAdsKeywordIdeasResponse,
+  GoogleAdsStatusResponse,
   KeywordDetailResponse,
   KeywordFilters,
   KeywordRead,
@@ -129,6 +132,34 @@ export const searchIntelligenceClient = {
     analysis_period?: string;
   }) =>
     searchRequest<SearchAnalysisRunResponse>("/analysis/run", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getGoogleAdsStatus: () =>
+    searchRequest<GoogleAdsStatusResponse>("/google-ads/status"),
+
+  generateGoogleAdsKeywordIdeas: (payload: {
+    keywords: string[];
+    location_id?: number | null;
+    geo_target_constants?: string[];
+    page_size?: number;
+    page_token?: string | null;
+    max_pages?: number;
+    persist?: boolean;
+  }) =>
+    searchRequest<GoogleAdsKeywordIdeasResponse>("/google-ads/keyword-ideas", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getGoogleAdsHistoricalMetrics: (payload: {
+    keywords: string[];
+    location_id?: number | null;
+    geo_target_constants?: string[];
+    persist?: boolean;
+  }) =>
+    searchRequest<GoogleAdsHistoricalMetricsResponse>("/google-ads/historical-metrics", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

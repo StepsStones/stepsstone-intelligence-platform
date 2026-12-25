@@ -84,6 +84,8 @@ def _persist_metric_if_new(
     average_monthly_searches: Optional[int],
     competition_level: Optional[str],
     competition_index,
+    low_top_of_page_bid_micros: Optional[int] = None,
+    high_top_of_page_bid_micros: Optional[int] = None,
     trend_interest,
     source_type: str,
     provenance: str,
@@ -99,6 +101,15 @@ def _persist_metric_if_new(
         )
     )
     if existing is not None:
+        updated = False
+        if existing.low_top_of_page_bid_micros is None and low_top_of_page_bid_micros is not None:
+            existing.low_top_of_page_bid_micros = low_top_of_page_bid_micros
+            updated = True
+        if existing.high_top_of_page_bid_micros is None and high_top_of_page_bid_micros is not None:
+            existing.high_top_of_page_bid_micros = high_top_of_page_bid_micros
+            updated = True
+        if updated:
+            db.flush()
         return False
 
     db.add(
@@ -110,6 +121,8 @@ def _persist_metric_if_new(
             average_monthly_searches=average_monthly_searches,
             competition_level=competition_level,
             competition_index=competition_index,
+            low_top_of_page_bid_micros=low_top_of_page_bid_micros,
+            high_top_of_page_bid_micros=high_top_of_page_bid_micros,
             trend_interest=trend_interest,
             source_type=source_type,
             provenance=provenance[:255],
@@ -118,6 +131,93 @@ def _persist_metric_if_new(
     )
     db.flush()
     return True
+
+
+def persist_google_ads_results(
+    db: Session,
+    results: list[GoogleAdsKeywordMetricResult],
+    *,
+    location: MonitoredLocation,
+    research_run_id: Optional[int] = None,
+    default_category: str = "Residential Plots",
+) -> tuple[int, int, int]:
+    """Persist Google Ads results (and create missing keywords if needed) for a location.
+
+    Returns (keywords_created, metrics_saved, duplicates_skipped).
+    """
+    now = datetime.now(timezone.utc)
+    existing_kws = {
+        kw.normalized_keyword: kw for kw in db.scalars(select(KeywordMaster)).all()
+    }
+    keywords_created = 0
+    saved = 0
+    skipped = 0
+
+    for item in results:
+        clean_kw = " ".join(item.keyword.strip().split())
+        if not clean_kw:
+            continue
+        norm = normalize_keyword(clean_kw)
+        kw_obj = existing_kws.get(norm)
+        if kw_obj is None:
+            kw_obj = KeywordMaster(
+                keyword=clean_kw,
+                normalized_keyword=norm,
+                category=default_category,
+                description=f"Discovered via Google Ads Keyword Research for {location.name}.",
+                location_id=location.id,
+                is_active=True,
+            )
+            db.add(kw_obj)
+            db.flush()
+            existing_kws[norm] = kw_obj
+            keywords_created += 1
+
+        if item.monthly_volumes:
+            for mv in item.monthly_volumes:
+                inserted = _persist_metric_if_new(
+                    db,
+                    keyword_id=kw_obj.id,
+                    location_id=location.id,
+                    research_run_id=research_run_id,
+                    search_period=mv.search_period,
+                    average_monthly_searches=mv.monthly_searches,
+                    competition_level=item.competition_level,
+                    competition_index=item.competition_index,
+                    low_top_of_page_bid_micros=item.low_top_of_page_bid_micros,
+                    high_top_of_page_bid_micros=item.high_top_of_page_bid_micros,
+                    trend_interest=None,
+                    source_type=item.source_type,
+                    provenance=item.provenance,
+                    collected_at=now,
+                )
+                if inserted:
+                    saved += 1
+                else:
+                    skipped += 1
+        else:
+            inserted = _persist_metric_if_new(
+                db,
+                keyword_id=kw_obj.id,
+                location_id=location.id,
+                research_run_id=research_run_id,
+                search_period="rolling_12m",
+                average_monthly_searches=item.average_monthly_searches,
+                competition_level=item.competition_level,
+                competition_index=item.competition_index,
+                low_top_of_page_bid_micros=item.low_top_of_page_bid_micros,
+                high_top_of_page_bid_micros=item.high_top_of_page_bid_micros,
+                trend_interest=None,
+                source_type=item.source_type,
+                provenance=item.provenance,
+                collected_at=now,
+            )
+            if inserted:
+                saved += 1
+            else:
+                skipped += 1
+
+    return keywords_created, saved, skipped
 
 
 def _target_keywords_for_location(
@@ -274,6 +374,8 @@ class KeywordMetricCollectionService:
                                     average_monthly_searches=mv.monthly_searches,
                                     competition_level=item.competition_level,
                                     competition_index=item.competition_index,
+                                    low_top_of_page_bid_micros=item.low_top_of_page_bid_micros,
+                                    high_top_of_page_bid_micros=item.high_top_of_page_bid_micros,
                                     trend_interest=None,
                                     source_type=item.source_type,
                                     provenance=item.provenance,
@@ -293,6 +395,8 @@ class KeywordMetricCollectionService:
                                 average_monthly_searches=item.average_monthly_searches,
                                 competition_level=item.competition_level,
                                 competition_index=item.competition_index,
+                                low_top_of_page_bid_micros=item.low_top_of_page_bid_micros,
+                                high_top_of_page_bid_micros=item.high_top_of_page_bid_micros,
                                 trend_interest=None,
                                 source_type=item.source_type,
                                 provenance=item.provenance,

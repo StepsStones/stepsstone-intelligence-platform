@@ -167,15 +167,29 @@ class Settings(BaseSettings):
     @computed_field
     @property
     def google_ads_configured(self) -> bool:
-        """Return True when all required Google Ads OAuth & developer credentials exist."""
+        """Return True when required Google Ads OAuth and customer credentials exist.
+
+        Developer token and MCC login-customer-id are optional for direct account access.
+        """
         required = (
-            self.google_ads_developer_token,
             self.google_ads_client_id,
             self.google_ads_client_secret,
             self.google_ads_refresh_token,
             self.google_ads_customer_id,
         )
         return all(bool(val and val.strip()) for val in required)
+
+    @computed_field
+    @property
+    def google_ads_has_developer_token(self) -> bool:
+        """Return True when an optional developer token is configured."""
+        return bool(self.google_ads_developer_token and self.google_ads_developer_token.strip())
+
+    @computed_field
+    @property
+    def google_ads_has_login_customer_id(self) -> bool:
+        """Return True when an optional MCC login customer ID is configured."""
+        return bool(self.normalized_google_ads_login_customer_id)
 
     @computed_field
     @property

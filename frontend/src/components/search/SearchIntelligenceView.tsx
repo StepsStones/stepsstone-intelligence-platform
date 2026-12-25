@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { searchIntelligenceClient } from "../../api/searchIntelligenceClient";
 import type {
+  GoogleAdsStatusResponse,
   KeywordDetailResponse,
   KeywordMetricRead,
   KeywordRead,
@@ -20,6 +21,7 @@ import type {
   SearchSummaryResponse,
 } from "../../types/searchIntelligence";
 import { AiReportsPanel } from "./AiReportsPanel";
+import { GoogleAdsResearchPanel } from "./GoogleAdsResearchPanel";
 import { KeywordDetailDrawer } from "./KeywordDetailDrawer";
 import { KeywordIntelligencePanel } from "./KeywordIntelligencePanel";
 import { KeywordLocationRelationshipPanel } from "./KeywordLocationRelationshipPanel";
@@ -40,6 +42,7 @@ export const SearchIntelligenceView: React.FC = () => {
   const detailSectionRef = useRef<HTMLElement | null>(null);
 
   const [summary, setSummary] = useState<SearchSummaryResponse | null>(null);
+  const [googleAdsStatus, setGoogleAdsStatus] = useState<GoogleAdsStatusResponse | null>(null);
   const [locations, setLocations] = useState<SearchLocationSummaryRead[]>([]);
   const [allKeywords, setAllKeywords] = useState<KeywordRead[]>([]);
   const [allMetrics, setAllMetrics] = useState<KeywordMetricRead[]>([]);
@@ -64,9 +67,10 @@ export const SearchIntelligenceView: React.FC = () => {
     setLoadingOverview(true);
     setErrorBanner(null);
     try {
-      const [sumRes, locRes, latestRep, reportsRes, kwRes, metricRes] =
+      const [sumRes, adsStatusRes, locRes, latestRep, reportsRes, kwRes, metricRes] =
         await Promise.all([
           searchIntelligenceClient.getSummary(),
+          searchIntelligenceClient.getGoogleAdsStatus().catch(() => null),
           searchIntelligenceClient.listLocations(),
           searchIntelligenceClient.getLatestReport(),
           searchIntelligenceClient.listReports(1, 20),
@@ -87,6 +91,7 @@ export const SearchIntelligenceView: React.FC = () => {
           }),
         ]);
       setSummary(sumRes);
+      setGoogleAdsStatus(adsStatusRes);
       setLocations(locRes);
       setLatestReport(latestRep);
       setReports(reportsRes.items);
@@ -237,9 +242,17 @@ export const SearchIntelligenceView: React.FC = () => {
           summary={summary}
           locations={locations}
           provenance={provenance}
+          googleAdsStatus={googleAdsStatus}
           loading={loadingOverview}
         />
       </section>
+
+      {/* Section 1b: Google Ads REST API v26 Keyword Research */}
+      <GoogleAdsResearchPanel
+        status={googleAdsStatus}
+        locations={locations}
+        onPersisted={loadDashboardData}
+      />
 
       {/* Section 2: Property Search Trends */}
       <PropertySearchTrendsChart metrics={allMetrics} loading={loadingOverview} />

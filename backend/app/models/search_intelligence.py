@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -129,6 +130,8 @@ class KeywordMetric(Base):
     average_monthly_searches: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     competition_level: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     competition_index: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
+    low_top_of_page_bid_micros: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    high_top_of_page_bid_micros: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     trend_interest: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
     source_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     provenance: Mapped[str] = mapped_column(String(255), nullable=False)

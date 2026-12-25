@@ -129,7 +129,14 @@ def test_google_ads_generate_keyword_ideas_and_historical_metrics():
 
 
 def test_google_ads_missing_credentials_and_auth_redaction():
-    adapter = GoogleAdsAdapter(settings=Settings(google_ads_developer_token=""))
+    adapter = GoogleAdsAdapter(
+        settings=Settings(
+            google_ads_client_id="",
+            google_ads_client_secret="",
+            google_ads_refresh_token="",
+            google_ads_customer_id="",
+        )
+    )
     with pytest.raises(AdapterError) as exc:
         adapter.generate_keyword_ideas(GoogleAdsKeywordRequest(keywords=["plots in OMR"]))
     assert exc.value.code == "missing_credentials"
@@ -152,6 +159,72 @@ def test_google_ads_missing_credentials_and_auth_redaction():
     assert exc_auth.value.status_code == 401
     assert "refresh-token-secret-999" not in exc_auth.value.message
     assert "[REDACTED]" in exc_auth.value.message
+
+
+def test_google_ads_optional_dev_token_and_mcc_pagination_and_401_refresh():
+    oauth_calls = {"count": 0}
+    ads_calls: list[tuple[dict[str, str], dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "oauth2.googleapis.com":
+            oauth_calls["count"] += 1
+            return httpx.Response(
+                200,
+                json={"access_token": f"tok-{oauth_calls['count']}", "expires_in": 3600},
+            )
+
+        body = json.loads(request.content.decode("utf-8"))
+        ads_calls.append((dict(request.headers), body))
+
+        # Call 1 succeeds (caches tok-1); call 2 simulates server-side 401 on cached token -> refreshes to tok-2 & retries
+        if len(ads_calls) == 2:
+            return httpx.Response(401, json={"error": {"status": "UNAUTHENTICATED", "message": "Token expired"}})
+
+        if "pageToken" not in body:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "text": "plots in OMR",
+                            "keywordIdeaMetrics": {"avgMonthlySearches": 2400},
+                        }
+                    ],
+                    "nextPageToken": "page-2-token",
+                },
+            )
+
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "text": "villa plots in Navalur",
+                        "keywordIdeaMetrics": {"avgMonthlySearches": 590},
+                    }
+                ]
+            },
+        )
+
+    settings = _ads_settings(google_ads_developer_token="", google_ads_login_customer_id="")
+    assert settings.google_ads_configured is True
+    assert settings.google_ads_has_developer_token is False
+    assert settings.google_ads_has_login_customer_id is False
+
+    adapter = GoogleAdsAdapter(
+        settings=settings,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    results = adapter.generate_keyword_ideas(
+        GoogleAdsKeywordRequest(keywords=["plots in OMR"], page_size=1, max_pages=2)
+    )
+    assert [r.keyword for r in results] == ["plots in OMR", "villa plots in Navalur"]
+    # Two OAuth calls: initial (tok-1) + one refresh after cached-token 401 (tok-2)
+    assert oauth_calls["count"] == 2
+    assert "developer-token" not in ads_calls[2][0]
+    assert "login-customer-id" not in ads_calls[2][0]
+    assert ads_calls[0][0]["authorization"] == "Bearer tok-1"
+    assert ads_calls[2][0]["authorization"] == "Bearer tok-2"
 
 
 def test_google_ads_permission_quota_and_timeout_errors(monkeypatch):

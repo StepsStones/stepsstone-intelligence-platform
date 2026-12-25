@@ -1,6 +1,7 @@
 import React from "react";
 import { Database, KeyRound, MapPin, WifiOff, Wifi } from "lucide-react";
 import type {
+  GoogleAdsStatusResponse,
   SearchLocationSummaryRead,
   SearchSummaryResponse,
 } from "../../types/searchIntelligence";
@@ -72,6 +73,7 @@ interface SearchOverviewCardsProps {
   summary: SearchSummaryResponse | null;
   locations: SearchLocationSummaryRead[];
   provenance: DatasetProvenanceSummary;
+  googleAdsStatus?: GoogleAdsStatusResponse | null;
   loading: boolean;
 }
 
@@ -79,10 +81,14 @@ export const SearchOverviewCards: React.FC<SearchOverviewCardsProps> = ({
   summary,
   locations,
   provenance,
+  googleAdsStatus,
   loading,
 }) => {
   const totalMetrics = summary?.total_metrics_collected ?? 0;
-  const isLiveConnected = provenance.hasAnyLiveMetrics || Boolean(summary?.latest_research_run);
+  const isLiveConnected =
+    Boolean(googleAdsStatus?.configured) ||
+    provenance.hasAnyLiveMetrics ||
+    Boolean(summary?.latest_research_run);
 
   const cards = [
     {
@@ -111,7 +117,9 @@ export const SearchOverviewCards: React.FC<SearchOverviewCardsProps> = ({
       label: "Live Data Collection",
       value: loading ? "..." : isLiveConnected ? "Connected" : NOT_CONNECTED_LABEL,
       sub: isLiveConnected
-        ? "Verified search provider active"
+        ? googleAdsStatus?.configured
+          ? `Google Ads REST API ${googleAdsStatus.api_version} active (read-only)`
+          : "Verified search provider active"
         : "Google Ads & Google Trends credentials not connected",
       icon: isLiveConnected ? Wifi : WifiOff,
       accent: isLiveConnected
