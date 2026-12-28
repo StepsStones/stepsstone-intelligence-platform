@@ -141,6 +141,15 @@ class Settings(BaseSettings):
     google_trends_timeout_seconds: int = Field(default=20, ge=5, le=120)
     google_trends_max_retries: int = Field(default=2, ge=0, le=5)
 
+    # Phase H: User-Facing Session Authentication & RBAC (separate from n8n webhook secret)
+    auth_enabled: bool = Field(default=False)
+    auth_session_secret: str = Field(default="")
+    auth_session_ttl_hours: int = Field(default=12, ge=1, le=168)
+    auth_admin_username: str = Field(default="")
+    auth_admin_password_hash: str = Field(default="")
+    auth_viewer_username: str = Field(default="")
+    auth_viewer_password_hash: str = Field(default="")
+
     @computed_field
     @property
     def cors_origin_list(self) -> List[str]:

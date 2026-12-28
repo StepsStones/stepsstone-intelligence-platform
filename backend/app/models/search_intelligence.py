@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -50,6 +51,24 @@ class KeywordMaster(Base):
         nullable=True,
         index=True,
     )
+    keyword_type: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="city_wide", index=True
+    )
+    search_intent: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="property_discovery", index=True
+    )
+    competitor_brand: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    target_geo_constant: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    language_constant: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="languageConstants/1000"
+    )
+    priority: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="medium", index=True
+    )
+    is_close_variant: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    canonical_keyword: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
@@ -111,16 +130,25 @@ class KeywordMetric(Base):
             name="uq_keyword_metric_period_source",
         ),
         Index("ix_keyword_metrics_loc_period", "location_id", "search_period"),
+        Index(
+            "uq_keyword_metric_citywide_period_source",
+            "keyword_id",
+            "search_period",
+            "source_type",
+            unique=True,
+            postgresql_where=text("location_id IS NULL"),
+            sqlite_where=text("location_id IS NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     keyword_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("keyword_master.id", ondelete="RESTRICT"), nullable=False, index=True
     )
-    location_id: Mapped[int] = mapped_column(
+    location_id: Mapped[Optional[int]] = mapped_column(
         Integer,
         ForeignKey("monitored_locations.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     research_run_id: Mapped[Optional[int]] = mapped_column(
@@ -128,10 +156,17 @@ class KeywordMetric(Base):
     )
     search_period: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     average_monthly_searches: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    google_reported_avg_searches: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     competition_level: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     competition_index: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
     low_top_of_page_bid_micros: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     high_top_of_page_bid_micros: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    currency_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    geo_scope: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
+    geo_target_constant: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    language_constant: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    search_network: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    is_snapshot_estimate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     trend_interest: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
     source_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     provenance: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -143,7 +178,7 @@ class KeywordMetric(Base):
     )
 
     keyword_ref: Mapped["KeywordMaster"] = relationship(back_populates="metrics")
-    location: Mapped["MonitoredLocation"] = relationship()
+    location: Mapped[Optional["MonitoredLocation"]] = relationship()
 
 
 class KeywordTrendAnalysis(Base):
@@ -199,3 +234,67 @@ class SearchIntelligenceReport(Base):
     generated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, index=True
     )
+
+
+class CompetitorBrand(Base):
+    """Configurable own-brand and competitor developer watchlist for Module 2."""
+
+    __tablename__ = "competitor_brands"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False, unique=True)
+    normalized_name: Mapped[str] = mapped_column(String(150), nullable=False, unique=True)
+    is_own_brand: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    segment_focus: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    website_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    source_reference: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="unverified"
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    projects: Mapped[list["CompetitorProject"]] = relationship(
+        back_populates="brand",
+        cascade="all, delete-orphan",
+    )
+
+
+class CompetitorProject(Base):
+    """Verified competitor project record associated with a brand, location & category."""
+
+    __tablename__ = "competitor_projects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    brand_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("competitor_brands.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    project_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    location_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("monitored_locations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    property_category: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    associated_keywords: Mapped[Optional[list[str]]] = mapped_column(JSONType, nullable=True)
+    website_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    source_reference: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="unverified"
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    brand: Mapped["CompetitorBrand"] = relationship(back_populates="projects")
+    location: Mapped[Optional["MonitoredLocation"]] = relationship()

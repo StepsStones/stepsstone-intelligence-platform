@@ -12,6 +12,12 @@ class KeywordCreateRequest(BaseModel):
     category: str = Field(..., min_length=2, max_length=120)
     description: Optional[str] = Field(default=None, max_length=1000)
     location_id: Optional[int] = Field(default=None, ge=1)
+    keyword_type: Optional[str] = Field(default="city_wide", max_length=40)
+    search_intent: Optional[str] = Field(default="property_discovery", max_length=50)
+    competitor_brand: Optional[str] = Field(default=None, max_length=120)
+    target_geo_constant: Optional[str] = Field(default=None, max_length=64)
+    language_constant: Optional[str] = Field(default="languageConstants/1000", max_length=64)
+    priority: Optional[str] = Field(default="medium", pattern="^(high|medium|low)$")
     is_active: bool = Field(default=True)
 
 
@@ -20,6 +26,10 @@ class KeywordUpdateRequest(BaseModel):
     category: Optional[str] = Field(default=None, min_length=2, max_length=120)
     description: Optional[str] = Field(default=None, max_length=1000)
     location_id: Optional[int] = Field(default=None, ge=1)
+    keyword_type: Optional[str] = Field(default=None, max_length=40)
+    search_intent: Optional[str] = Field(default=None, max_length=50)
+    competitor_brand: Optional[str] = Field(default=None, max_length=120)
+    priority: Optional[str] = Field(default=None, pattern="^(high|medium|low)$")
     is_active: Optional[bool] = None
 
 
@@ -33,9 +43,20 @@ class KeywordRead(BaseModel):
     description: Optional[str] = None
     location_id: Optional[int] = None
     location_name: Optional[str] = None
+    keyword_type: str = "city_wide"
+    search_intent: str = "property_discovery"
+    competitor_brand: Optional[str] = None
+    target_geo_constant: Optional[str] = None
+    language_constant: str = "languageConstants/1000"
+    priority: str = "medium"
+    collection_status: str = "pending"
+    is_close_variant: bool = False
+    canonical_keyword: Optional[str] = None
     is_active: bool
     metric_count: int = 0
     latest_search_volume: Optional[int] = None
+    avg_monthly_searches: Optional[float] = None
+    observed_period_growth_pct: Optional[float] = None
     latest_competition_level: Optional[str] = None
     latest_trend_interest: Optional[Decimal] = None
     latest_trend_direction: Optional[str] = None
@@ -58,15 +79,22 @@ class KeywordMetricRead(BaseModel):
     keyword_id: int
     keyword: str
     category: str
-    location_id: int
-    location_name: str
+    location_id: Optional[int] = None
+    location_name: Optional[str] = None
     research_run_id: Optional[int] = None
     search_period: str
     average_monthly_searches: Optional[int] = None
+    google_reported_avg_searches: Optional[int] = None
     competition_level: Optional[str] = None
     competition_index: Optional[Decimal] = None
     low_top_of_page_bid_micros: Optional[int] = None
     high_top_of_page_bid_micros: Optional[int] = None
+    currency_code: Optional[str] = None
+    geo_scope: Optional[str] = None
+    geo_target_constant: Optional[str] = None
+    language_constant: Optional[str] = None
+    search_network: Optional[str] = None
+    is_snapshot_estimate: bool = True
     trend_interest: Optional[Decimal] = None
     source_type: str
     provenance: str
@@ -109,6 +137,8 @@ class SearchLocationSummaryRead(BaseModel):
     location_name: str
     district: Optional[str] = None
     corridor: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     tracked_keyword_count: int
     metric_record_count: int
     distinct_periods: list[str] = Field(default_factory=list)
@@ -288,9 +318,11 @@ class GoogleAdsKeywordIdeasResponse(BaseModel):
     next_page_token: Optional[str] = None
     total_returned: int
     geo_target_constants: list[str]
+    keyword_created: Optional[bool] = None
     keywords_created: int = 0
     metrics_saved: int = 0
     duplicates_skipped: int = 0
+    research_run_id: Optional[int] = None
 
 
 class GoogleAdsHistoricalMetricsRequest(BaseModel):
@@ -313,6 +345,8 @@ class GoogleAdsHistoricalMetricsResponse(BaseModel):
     items: list[GoogleAdsKeywordResultRead]
     total_returned: int
     geo_target_constants: list[str]
+    keyword_created: Optional[bool] = None
     keywords_created: int = 0
     metrics_saved: int = 0
     duplicates_skipped: int = 0
+    research_run_id: Optional[int] = None

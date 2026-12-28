@@ -89,6 +89,54 @@ def _to_keyword_read(db: Session, kw: KeywordMaster) -> KeywordRead:
         .order_by(desc(KeywordTrendAnalysis.generated_at))
         .limit(1)
     )
+    valid_monthly_count = int(
+        db.scalar(
+            select(func.count(KeywordMetric.id)).where(
+                KeywordMetric.keyword_id == kw.id,
+                KeywordMetric.search_period != "rolling_12m",
+                KeywordMetric.average_monthly_searches.is_not(None),
+            )
+        )
+        or 0
+    )
+    if metric_count == 0:
+        collection_status = "pending"
+    elif valid_monthly_count == 0:
+        collection_status = "unavailable"
+    else:
+        latest_collected = (
+            latest_vol_metric.collected_at if latest_vol_metric else None
+        )
+        if latest_collected is not None:
+            now_utc = datetime.now(timezone.utc)
+            col_utc = (
+                latest_collected.replace(tzinfo=timezone.utc)
+                if latest_collected.tzinfo is None
+                else latest_collected.astimezone(timezone.utc)
+            )
+            age_days = (now_utc - col_utc).days
+            collection_status = "stale" if age_days > 45 else "collected"
+        else:
+            collection_status = "collected"
+
+    monthly_vols_rows = db.scalars(
+        select(KeywordMetric.average_monthly_searches)
+        .where(
+            KeywordMetric.keyword_id == kw.id,
+            KeywordMetric.search_period != "rolling_12m",
+            KeywordMetric.average_monthly_searches.is_not(None),
+        )
+        .order_by(asc(KeywordMetric.search_period))
+    ).all()
+    avg_monthly_val: Optional[float] = None
+    growth_pct_val: Optional[float] = None
+    if monthly_vols_rows:
+        valid_vols = [int(v) for v in monthly_vols_rows if v is not None]
+        if valid_vols:
+            avg_monthly_val = round(sum(valid_vols) / len(valid_vols), 1)
+            if len(valid_vols) >= 2 and valid_vols[0] > 0:
+                growth_pct_val = round(((valid_vols[-1] - valid_vols[0]) / valid_vols[0]) * 100.0, 1)
+
     return KeywordRead(
         id=kw.id,
         keyword=kw.keyword,
@@ -97,11 +145,22 @@ def _to_keyword_read(db: Session, kw: KeywordMaster) -> KeywordRead:
         description=kw.description,
         location_id=kw.location_id,
         location_name=loc_name,
+        keyword_type=kw.keyword_type,
+        search_intent=kw.search_intent,
+        competitor_brand=kw.competitor_brand,
+        target_geo_constant=kw.target_geo_constant,
+        language_constant=kw.language_constant,
+        priority=kw.priority,
+        collection_status=collection_status,
+        is_close_variant=kw.is_close_variant,
+        canonical_keyword=kw.canonical_keyword,
         is_active=kw.is_active,
         metric_count=metric_count,
         latest_search_volume=(
             latest_vol_metric.average_monthly_searches if latest_vol_metric else None
         ),
+        avg_monthly_searches=avg_monthly_val,
+        observed_period_growth_pct=growth_pct_val,
         latest_competition_level=(
             latest_vol_metric.competition_level if latest_vol_metric else None
         ),
@@ -183,6 +242,11 @@ def list_keywords(
     category: Optional[str] = None,
     location_id: Optional[int] = None,
     is_active: Optional[bool] = None,
+    keyword_type: Optional[str] = None,
+    search_intent: Optional[str] = None,
+    competitor_brand: Optional[str] = None,
+    priority: Optional[str] = None,
+    collection_status: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
     sort_by: str = "keyword",
@@ -196,6 +260,7 @@ def list_keywords(
                 KeywordMaster.keyword.ilike(term),
                 KeywordMaster.category.ilike(term),
                 KeywordMaster.description.ilike(term),
+                KeywordMaster.competitor_brand.ilike(term),
             )
         )
     if category and category.strip():
@@ -204,6 +269,50 @@ def list_keywords(
         stmt = stmt.where(KeywordMaster.location_id == location_id)
     if is_active is not None:
         stmt = stmt.where(KeywordMaster.is_active.is_(is_active))
+    if keyword_type and keyword_type.strip():
+        stmt = stmt.where(KeywordMaster.keyword_type == keyword_type.strip())
+    if search_intent and search_intent.strip():
+        stmt = stmt.where(KeywordMaster.search_intent == search_intent.strip())
+    if competitor_brand and competitor_brand.strip():
+        stmt = stmt.where(KeywordMaster.competitor_brand.ilike(f"%{competitor_brand.strip()}%"))
+    if priority and priority.strip():
+        stmt = stmt.where(KeywordMaster.priority == priority.strip())
+    if collection_status in ("collected", "unavailable", "pending", "stale", "failed"):
+        any_metric_sub = select(KeywordMetric.keyword_id).distinct()
+        valid_monthly_sub = (
+            select(KeywordMetric.keyword_id)
+            .where(
+                KeywordMetric.search_period != "rolling_12m",
+                KeywordMetric.average_monthly_searches.is_not(None),
+            )
+            .distinct()
+        )
+        if collection_status == "pending":
+            stmt = stmt.where(KeywordMaster.id.not_in(any_metric_sub))
+        elif collection_status == "unavailable":
+            stmt = stmt.where(
+                KeywordMaster.id.in_(any_metric_sub),
+                KeywordMaster.id.not_in(valid_monthly_sub),
+            )
+        elif collection_status == "collected":
+            stmt = stmt.where(KeywordMaster.id.in_(valid_monthly_sub))
+        elif collection_status == "stale":
+            stale_cutoff = datetime.now(timezone.utc) - timedelta(days=45)
+            fresh_sub = (
+                select(KeywordMetric.keyword_id)
+                .where(
+                    KeywordMetric.search_period != "rolling_12m",
+                    KeywordMetric.average_monthly_searches.is_not(None),
+                    KeywordMetric.collected_at >= stale_cutoff,
+                )
+                .distinct()
+            )
+            stmt = stmt.where(
+                KeywordMaster.id.in_(valid_monthly_sub),
+                KeywordMaster.id.not_in(fresh_sub),
+            )
+        elif collection_status == "failed":
+            stmt = stmt.where(KeywordMaster.id == -1)  # No per-keyword failed state stored yet
 
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     sort_col = {
@@ -255,14 +364,21 @@ def get_keyword_detail(db: Session, keyword_id: int) -> KeywordDetailResponse:
             keyword=kw.keyword,
             category=kw.category,
             location_id=m.location_id,
-            location_name=loc_map.get(m.location_id, ""),
+            location_name=loc_map.get(m.location_id) if m.location_id is not None else "Chennai (City-Wide)",
             research_run_id=m.research_run_id,
             search_period=m.search_period,
             average_monthly_searches=m.average_monthly_searches,
+            google_reported_avg_searches=m.google_reported_avg_searches,
             competition_level=m.competition_level,
             competition_index=m.competition_index,
             low_top_of_page_bid_micros=m.low_top_of_page_bid_micros,
             high_top_of_page_bid_micros=m.high_top_of_page_bid_micros,
+            currency_code=m.currency_code,
+            geo_scope=m.geo_scope,
+            geo_target_constant=m.geo_target_constant,
+            language_constant=m.language_constant,
+            search_network=m.search_network,
+            is_snapshot_estimate=m.is_snapshot_estimate,
             trend_interest=m.trend_interest,
             source_type=m.source_type,
             provenance=m.provenance,
@@ -320,6 +436,12 @@ def create_keyword(db: Session, payload: KeywordCreateRequest) -> KeywordRead:
         category=payload.category.strip(),
         description=payload.description.strip() if payload.description else None,
         location_id=payload.location_id,
+        keyword_type=payload.keyword_type or ("corridor_specific" if payload.location_id else "city_wide"),
+        search_intent=payload.search_intent or "property_discovery",
+        competitor_brand=payload.competitor_brand.strip() if payload.competitor_brand else None,
+        target_geo_constant=payload.target_geo_constant,
+        language_constant=payload.language_constant or "languageConstants/1000",
+        priority=payload.priority or "medium",
         is_active=payload.is_active,
     )
     db.add(kw)
@@ -373,12 +495,18 @@ def update_keyword(db: Session, keyword_id: int, payload: KeywordUpdateRequest) 
 
 def list_search_locations(db: Session) -> list[SearchLocationSummaryRead]:
     dataset = aggregate_search_dataset(db)
+    coords_by_id = {
+        row.id: (row.latitude, row.longitude)
+        for row in db.scalars(select(MonitoredLocation)).all()
+    }
     return [
         SearchLocationSummaryRead(
             location_id=loc.location_id,
             location_name=loc.location_name,
             district=loc.district,
             corridor=loc.corridor,
+            latitude=coords_by_id.get(loc.location_id, (None, None))[0],
+            longitude=coords_by_id.get(loc.location_id, (None, None))[1],
             tracked_keyword_count=loc.tracked_keyword_count,
             metric_record_count=loc.metric_record_count,
             distinct_periods=loc.distinct_periods,
@@ -420,7 +548,7 @@ def list_metrics(
             MonitoredLocation.name.label("location_name"),
         )
         .join(KeywordMaster, KeywordMetric.keyword_id == KeywordMaster.id)
-        .join(MonitoredLocation, KeywordMetric.location_id == MonitoredLocation.id)
+        .outerjoin(MonitoredLocation, KeywordMetric.location_id == MonitoredLocation.id)
     )
     if keyword_id is not None:
         stmt = stmt.where(KeywordMetric.keyword_id == keyword_id)
@@ -462,14 +590,21 @@ def list_metrics(
             keyword=kw_text,
             category=kw_cat,
             location_id=metric.location_id,
-            location_name=loc_name,
+            location_name=loc_name or "Chennai (City-Wide)",
             research_run_id=metric.research_run_id,
             search_period=metric.search_period,
             average_monthly_searches=metric.average_monthly_searches,
+            google_reported_avg_searches=metric.google_reported_avg_searches,
             competition_level=metric.competition_level,
             competition_index=metric.competition_index,
             low_top_of_page_bid_micros=metric.low_top_of_page_bid_micros,
             high_top_of_page_bid_micros=metric.high_top_of_page_bid_micros,
+            currency_code=metric.currency_code,
+            geo_scope=metric.geo_scope,
+            geo_target_constant=metric.geo_target_constant,
+            language_constant=metric.language_constant,
+            search_network=metric.search_network,
+            is_snapshot_estimate=metric.is_snapshot_estimate,
             trend_interest=metric.trend_interest,
             source_type=metric.source_type,
             provenance=metric.provenance,

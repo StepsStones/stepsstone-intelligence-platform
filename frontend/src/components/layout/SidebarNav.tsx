@@ -1,10 +1,15 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
+  BarChart3,
   Building2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Compass,
+  FileText,
+  Lightbulb,
   MapPin,
   Search,
   X,
@@ -12,9 +17,32 @@ import {
 
 export type PlatformModule = "infrastructure" | "search" | "automation";
 
+export type SearchSubPage =
+  | "overview"
+  | "locations"
+  | "demand"
+  | "competitors"
+  | "opportunities"
+  | "reports";
+
+export const SEARCH_SUBMENU_ITEMS: Array<{
+  id: SearchSubPage;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: "overview", label: "Market Overview", icon: BarChart3 },
+  { id: "locations", label: "Location Intelligence", icon: Compass },
+  { id: "demand", label: "Customer Search Demand", icon: Search },
+  { id: "competitors", label: "Brand & Competitors", icon: Building2 },
+  { id: "opportunities", label: "Business Opportunities", icon: Lightbulb },
+  { id: "reports", label: "Management Reports", icon: FileText },
+];
+
 interface SidebarNavProps {
   activeModule: PlatformModule;
   onSelectModule: (module: PlatformModule) => void;
+  activeSearchPage: SearchSubPage;
+  onSelectSearchPage: (page: SearchSubPage) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   mobileOpen: boolean;
@@ -52,6 +80,8 @@ const NAV_ITEMS: Array<{
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   activeModule,
   onSelectModule,
+  activeSearchPage,
+  onSelectSearchPage,
   collapsed,
   onToggleCollapse,
   mobileOpen,
@@ -59,6 +89,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   activeCorridorsCount,
   onOpenLocationsModal,
 }) => {
+  const [searchMenuOpen, setSearchMenuOpen] = useState(activeModule === "search");
+
+  // Automatically expand Search Intelligence submenu whenever a child page is active
+  useEffect(() => {
+    if (activeModule === "search") {
+      setSearchMenuOpen(true);
+    }
+  }, [activeModule]);
+
   const renderNavBody = (isMobile: boolean) => {
     const showLabels = isMobile || !collapsed;
 
@@ -125,42 +164,112 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const isActive = activeModule === item.id;
+              const isSearch = item.id === "search";
+
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectModule(item.id);
-                    if (isMobile) onCloseMobile();
-                  }}
-                  title={!showLabels ? item.label : undefined}
-                  aria-current={isActive ? "page" : undefined}
-                  className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
-                    isActive
-                      ? "bg-ss-primary text-white shadow-sm"
-                      : "text-ss-ink hover:bg-ss-primary-soft/60 hover:text-ss-primary"
-                  } ${!showLabels ? "justify-center px-2" : ""}`}
-                >
-                  <Icon
-                    className={`h-4 w-4 shrink-0 ${
-                      isActive ? "text-ss-accent" : "text-slate-500 group-hover:text-ss-primary"
-                    }`}
-                  />
-                  {showLabels && (
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold leading-tight">
-                        {item.label}
-                      </div>
-                      <div
-                        className={`mt-0.5 truncate text-[10px] ${
-                          isActive ? "text-emerald-100/80" : "text-slate-500"
-                        }`}
-                      >
-                        {item.shortDesc}
-                      </div>
-                    </div>
+                <div key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSearch) {
+                        if (activeModule === "search" && showLabels) {
+                          setSearchMenuOpen((v) => !v);
+                        } else {
+                          onSelectModule("search");
+                          setSearchMenuOpen(true);
+                          if (isMobile) onCloseMobile();
+                        }
+                      } else {
+                        onSelectModule(item.id);
+                        if (isMobile) onCloseMobile();
+                      }
+                    }}
+                    title={!showLabels ? item.label : undefined}
+                    aria-current={isActive ? "page" : undefined}
+                    aria-expanded={isSearch && showLabels ? searchMenuOpen : undefined}
+                    className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+                      isActive
+                        ? "bg-ss-primary text-white shadow-sm"
+                        : "text-ss-ink hover:bg-ss-primary-soft/60 hover:text-ss-primary"
+                    } ${!showLabels ? "justify-center px-2" : ""}`}
+                  >
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        isActive ? "text-ss-accent" : "text-slate-500 group-hover:text-ss-primary"
+                      }`}
+                    />
+                    {showLabels && (
+                      <>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-semibold leading-tight">
+                            {item.label}
+                          </div>
+                          <div
+                            className={`mt-0.5 truncate text-[10px] ${
+                              isActive ? "text-emerald-100/80" : "text-slate-500"
+                            }`}
+                          >
+                            {item.shortDesc}
+                          </div>
+                        </div>
+                        {isSearch && (
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                              searchMenuOpen ? "rotate-180" : ""
+                            } ${isActive ? "text-emerald-100" : "text-slate-400"}`}
+                          />
+                        )}
+                      </>
+                    )}
+                  </button>
+
+                  {/* Nested Expandable Submenu for Search Intelligence */}
+                  {isSearch && showLabels && (
+                    <AnimatePresence initial={false}>
+                      {searchMenuOpen && (
+                        <motion.div
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: "auto", opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.18, ease: "easeInOut" }}
+                          className="overflow-hidden"
+                        >
+                          <div className="ml-5 mt-1 space-y-0.5 border-l-2 border-ss-primary/20 pl-2.5">
+                            {SEARCH_SUBMENU_ITEMS.map((sub) => {
+                              const SubIcon = sub.icon;
+                              const isSubActive =
+                                activeModule === "search" && activeSearchPage === sub.id;
+                              return (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectModule("search");
+                                    onSelectSearchPage(sub.id);
+                                    if (isMobile) onCloseMobile();
+                                  }}
+                                  aria-current={isSubActive ? "page" : undefined}
+                                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[11.5px] font-medium transition ${
+                                    isSubActive
+                                      ? "bg-ss-primary-soft font-semibold text-ss-primary"
+                                      : "text-slate-600 hover:bg-slate-100 hover:text-ss-primary"
+                                  }`}
+                                >
+                                  <SubIcon
+                                    className={`h-3.5 w-3.5 shrink-0 ${
+                                      isSubActive ? "text-ss-accent" : "text-slate-400"
+                                    }`}
+                                  />
+                                  <span className="truncate">{sub.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   )}
-                </button>
+                </div>
               );
             })}
           </nav>
