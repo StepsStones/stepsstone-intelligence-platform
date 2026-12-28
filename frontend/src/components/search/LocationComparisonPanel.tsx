@@ -73,6 +73,7 @@ export const LocationComparisonPanel: React.FC<LocationComparisonPanelProps> = (
 
   const pairKeywordsByLoc = new Map<number, string[]>();
   for (const p of pairInsights) {
+    if (p.locationId === null) continue;
     const arr = pairKeywordsByLoc.get(p.locationId) || [];
     if (!arr.includes(p.keyword)) arr.push(p.keyword);
     pairKeywordsByLoc.set(p.locationId, arr);
@@ -152,11 +153,12 @@ export const LocationComparisonPanel: React.FC<LocationComparisonPanelProps> = (
           <Compass className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" />
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              Chennai Location Opportunities ({locations.length} Monitored Locations)
+              Chennai Corridor Intelligence — Schematic Diagram ({locations.length} Corridors)
             </h2>
             <p className="text-xs text-slate-500">
+              Schematic layout (not to geographic scale).{" "}
               {anyLiveMetrics
-                ? "Click any Chennai location on the map to inspect collected live search data."
+                ? "Click any corridor node to inspect collected live search data and geo scope."
                 : "All 12 growth corridors are configured and awaiting live search data collection."}
             </p>
           </div>

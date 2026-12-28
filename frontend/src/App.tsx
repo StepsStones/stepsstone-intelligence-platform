@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,15 +7,33 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { apiClient } from "./api/client";
-import { AutomationControlCentreView } from "./components/automation/AutomationControlCentreView";
-import { InfrastructureAnalyticsCharts } from "./components/InfrastructureAnalyticsCharts";
+import { LoginPage } from "./components/auth/LoginPage";
 import { LatestResearchCard } from "./components/LatestResearchCard";
-import { SidebarNav, type PlatformModule } from "./components/layout/SidebarNav";
+import {
+  SidebarNav,
+  type PlatformModule,
+  type SearchSubPage,
+} from "./components/layout/SidebarNav";
 import { LocationsModal } from "./components/LocationsModal";
 import { ProjectDetailDrawer } from "./components/ProjectDetailDrawer";
 import { ProjectTable } from "./components/ProjectTable";
-import { SearchIntelligenceView } from "./components/search/SearchIntelligenceView";
 import { SummaryCards } from "./components/SummaryCards";
+
+const SearchIntelligenceView = lazy(() =>
+  import("./components/search/SearchIntelligenceView").then((m) => ({
+    default: m.SearchIntelligenceView,
+  }))
+);
+const AutomationControlCentreView = lazy(() =>
+  import("./components/automation/AutomationControlCentreView").then((m) => ({
+    default: m.AutomationControlCentreView,
+  }))
+);
+const InfrastructureAnalyticsCharts = lazy(() =>
+  import("./components/InfrastructureAnalyticsCharts").then((m) => ({
+    default: m.InfrastructureAnalyticsCharts,
+  }))
+);
 import type {
   AutomationStatusPayload,
   DashboardSummary,
@@ -64,7 +82,35 @@ const MODULE_META: Record<
 };
 
 export function App() {
-  const [activeModule, setActiveModule] = useState<PlatformModule>("infrastructure");
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [activeModule, setActiveModule] = useState<PlatformModule>(() => {
+    const saved = typeof window !== "undefined" ? window.localStorage.getItem("ss_active_module") : null;
+    if (saved === "infrastructure" || saved === "search" || saved === "automation") return saved;
+    return "infrastructure";
+  });
+  const [activeSearchPage, setActiveSearchPage] = useState<SearchSubPage>(() => {
+    const saved = typeof window !== "undefined" ? window.localStorage.getItem("ss_active_search_page") : null;
+    if (
+      saved === "overview" ||
+      saved === "locations" ||
+      saved === "demand" ||
+      saved === "competitors" ||
+      saved === "opportunities" ||
+      saved === "reports"
+    ) {
+      return saved;
+    }
+    return "overview";
+  });
+
+  useEffect(() => {
+    window.localStorage.setItem("ss_active_module", activeModule);
+  }, [activeModule]);
+
+  useEffect(() => {
+    window.localStorage.setItem("ss_active_search_page", activeSearchPage);
+  }, [activeSearchPage]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -126,6 +172,20 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const base =
+      import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") || "http://localhost:8000/api/v1";
+    fetch(`${base}/auth/status`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && data.auth_enabled && !data.authenticated) {
+          setAuthRequired(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  useEffect(() => {
     loadDashboardOverview().catch((err) => {
       setBanner({
         type: "error",
@@ -162,7 +222,7 @@ export function App() {
         type: "error",
         text: err instanceof Error ? err.message : "Failed to load project detail.",
       });
-    } finally {
+    } finally { 
       setLoadingDetail(false);
     }
   };
@@ -276,11 +336,32 @@ export function App() {
   const activeCorridorsCount = locations.filter((l) => l.is_active).length;
   const activeMeta = MODULE_META[activeModule];
 
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-ss-bg text-xs text-slate-500">
+        Loading StepsStone Intelligence Platform...
+      </div>
+    );
+  }
+
+  if (authRequired) {
+    return (
+      <LoginPage
+        onSuccess={() => {
+          setAuthRequired(false);
+          loadDashboardOverview();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex min-h-screen bg-ss-bg text-ss-ink">
       <SidebarNav
         activeModule={activeModule}
         onSelectModule={setActiveModule}
+        activeSearchPage={activeSearchPage}
+        onSelectSearchPage={setActiveSearchPage}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         mobileOpen={mobileSidebarOpen}
@@ -338,11 +419,21 @@ export function App() {
 
         {/* Main Workspace */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
-          {activeModule === "search" ? (
-            <SearchIntelligenceView />
-          ) : activeModule === "automation" ? (
-            <AutomationControlCentreView />
-          ) : (
+          <Suspense
+            fallback={
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+                Loading module...
+              </div>
+            }
+          >
+            {activeModule === "search" ? (
+              <SearchIntelligenceView
+                activePage={activeSearchPage}
+                onSelectPage={setActiveSearchPage}
+              />
+            ) : activeModule === "automation" ? (
+              <AutomationControlCentreView />
+            ) : (
             <>
               {banner && (
                 <div
@@ -438,7 +529,8 @@ export function App() {
                 />
               </div>
             </>
-          )}
+            )}
+          </Suspense>
         </main>
       </div>
 

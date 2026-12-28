@@ -17,6 +17,47 @@ class KeywordCategory(StrEnum):
     DEVELOPERS_AND_PROMOTERS = "Developers & Promoters"
     COMMERCIAL_PROPERTIES = "Commercial Properties"
     SENIOR_LIVING = "Senior Living"
+    COMPETITOR_BRANDED = "Competitor Branded"
+
+
+class KeywordType(StrEnum):
+    """Semantic scope separating city-wide, corridor-specific, and branded keywords."""
+
+    CITY_WIDE = "city_wide"
+    CORRIDOR_SPECIFIC = "corridor_specific"
+    COMPETITOR_BRANDED = "competitor_branded"
+    OWN_BRAND = "own_brand"
+    GENERIC = "generic"
+
+
+class GeoScope(StrEnum):
+    """Geographic scope for a collected search metric record."""
+
+    CITY_WIDE = "city_wide"
+    CORRIDOR_SPECIFIC = "corridor_specific"
+    STATE_WIDE = "state_wide"
+    COUNTRY_WIDE = "country_wide"
+
+
+class SearchIntent(StrEnum):
+    """Buyer search intent classification for Module 2 keywords."""
+
+    PROPERTY_DISCOVERY = "property_discovery"
+    PURCHASE_INTENT = "purchase_intent"
+    PRICE_RESEARCH = "price_research"
+    LOCATION_RESEARCH = "location_research"
+    INVESTMENT_RESEARCH = "investment_research"
+    PROPERTY_APPROVAL_RESEARCH = "property_approval_research"
+    DEVELOPER_COMPARISON = "developer_comparison"
+    BRAND_RESEARCH = "brand_research"
+
+
+class KeywordPriority(StrEnum):
+    """Collection and business priority for a tracked keyword."""
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
 
 
 class SearchSourceType(StrEnum):

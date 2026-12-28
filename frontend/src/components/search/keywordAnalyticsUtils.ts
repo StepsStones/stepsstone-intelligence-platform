@@ -172,7 +172,7 @@ export interface KeywordLocationPairInsight {
   keyword: string;
   backendCategory: string;
   propertyCategory: BusinessPropertyCategory;
-  locationId: number;
+  locationId: number | null;
   locationName: string;
   periodCount: number;
   earliestPeriod: string;
@@ -203,7 +203,7 @@ export function buildKeywordLocationRelationships(
 ): KeywordLocationPairInsight[] {
   const grouped = new Map<string, KeywordMetricRead[]>();
   for (const m of metrics) {
-    const key = `${m.keyword_id}:${m.location_id}`;
+    const key = `${m.keyword_id}:${m.location_id ?? "city"}`;
     const arr = grouped.get(key) || [];
     arr.push(m);
     grouped.set(key, arr);
@@ -326,7 +326,7 @@ export function buildKeywordLocationRelationships(
       backendCategory: sample.category,
       propertyCategory: getPropertyCategory(sample.keyword, sample.category),
       locationId: sample.location_id,
-      locationName: sample.location_name,
+      locationName: sample.location_name || "Chennai (City-Wide)",
       periodCount: periods.length,
       earliestPeriod: periods[0],
       latestPeriod: periods[periods.length - 1],

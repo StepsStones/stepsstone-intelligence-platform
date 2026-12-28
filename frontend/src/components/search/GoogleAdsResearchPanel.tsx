@@ -15,7 +15,7 @@ interface GoogleAdsResearchPanelProps {
 
 const formatMicros = (value: number | null): string => {
   if (value === null || value === undefined) return "—";
-  return `₹${(value / 1_000_000).toFixed(2)}`;
+  return (value / 1_000_000).toFixed(2);
 };
 
 export const GoogleAdsResearchPanel: React.FC<GoogleAdsResearchPanelProps> = ({

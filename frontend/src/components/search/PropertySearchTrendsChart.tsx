@@ -3,8 +3,16 @@ import { TrendingUp } from "lucide-react";
 import type { KeywordMetricRead } from "../../types/searchIntelligence";
 import { NA_LABEL, formatPeriodLabel } from "./keywordAnalyticsUtils";
 
+export interface ServerMonthlyTrendPoint {
+  search_period: string;
+  avg_monthly_searches: number | null;
+  total_monthly_searches: number;
+  keyword_count: number;
+}
+
 interface PropertySearchTrendsChartProps {
   metrics: KeywordMetricRead[];
+  serverTrends?: ServerMonthlyTrendPoint[];
   loading: boolean;
 }
 
@@ -13,20 +21,42 @@ interface MonthlyChartPoint {
   label: string;
   avgVolume: number | null;
   avgInterest: number | null;
+  keywordCount?: number;
 }
 
 export const PropertySearchTrendsChart: React.FC<PropertySearchTrendsChartProps> = ({
   metrics,
+  serverTrends,
   loading,
 }) => {
   const [selectedPeriod, setSelectedPeriod] = useState<string>("");
 
-  const availablePeriods = useMemo(
-    () => Array.from(new Set(metrics.map((m) => m.search_period))).sort(),
-    [metrics]
-  );
+  const usingServerTrends = Boolean(serverTrends && serverTrends.length > 0);
+
+  const availablePeriods = useMemo(() => {
+    if (usingServerTrends && serverTrends) {
+      return serverTrends.map((t) => t.search_period).sort();
+    }
+    return Array.from(new Set(metrics.map((m) => m.search_period))).sort();
+  }, [usingServerTrends, serverTrends, metrics]);
 
   const series: MonthlyChartPoint[] = useMemo(() => {
+    if (usingServerTrends && serverTrends) {
+      const filtered = selectedPeriod
+        ? serverTrends.filter((t) => t.search_period === selectedPeriod)
+        : serverTrends;
+      return filtered
+        .slice()
+        .sort((a, b) => a.search_period.localeCompare(b.search_period))
+        .map((t) => ({
+          period: t.search_period,
+          label: formatPeriodLabel(t.search_period),
+          avgVolume: t.avg_monthly_searches !== null ? Math.round(t.avg_monthly_searches) : null,
+          avgInterest: null,
+          keywordCount: t.keyword_count,
+        }));
+    }
+
     const filtered = selectedPeriod
       ? metrics.filter((m) => m.search_period === selectedPeriod)
       : metrics;
@@ -63,7 +93,12 @@ export const PropertySearchTrendsChart: React.FC<PropertySearchTrendsChartProps>
         avgInterest:
           stats.intCount > 0 ? Math.round((stats.intSum / stats.intCount) * 10) / 10 : null,
       }));
-  }, [metrics, selectedPeriod]);
+  }, [usingServerTrends, serverTrends, metrics, selectedPeriod]);
+
+  const hasAnyTrendsData = useMemo(
+    () => series.some((pt) => pt.avgInterest !== null),
+    [series]
+  );
 
   if (loading) {
     return (
@@ -73,7 +108,7 @@ export const PropertySearchTrendsChart: React.FC<PropertySearchTrendsChartProps>
     );
   }
 
-  if (metrics.length === 0 || series.length === 0) {
+  if (series.length === 0) {
     return (
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
@@ -88,21 +123,22 @@ export const PropertySearchTrendsChart: React.FC<PropertySearchTrendsChartProps>
   }
 
   // Dual-axis SVG geometry (rendered ONLY when real live metrics exist)
-  const W = 640;
-  const H = 220;
-  const padL = 56;
-  const padR = 48;
-  const padT = 22;
-  const padB = 34;
+  const W = 680;
+  const H = 225;
+  const padL = 54;
+  const padR = hasAnyTrendsData ? 48 : 20;
+  const padT = 24;
+  const padB = 38;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
   const maxVol = Math.max(1, ...series.map((p) => p.avgVolume ?? 0));
-  const volCeil = Math.ceil(maxVol / 500) * 500 || 1000;
+  const volCeil = Math.ceil(maxVol / 100) * 100 || 500;
 
   const pointsCount = series.length;
   const slotW = pointsCount > 0 ? plotW / pointsCount : plotW;
-  const barW = Math.min(54, Math.max(24, slotW * 0.34));
+  const barW = Math.min(44, Math.max(16, slotW * 0.56));
+  const labelStride = pointsCount > 9 ? 2 : 1;
 
   const xCenter = (idx: number) => padL + slotW * idx + slotW / 2;
   const yForInterest = (val: number) =>
@@ -140,12 +176,14 @@ export const PropertySearchTrendsChart: React.FC<PropertySearchTrendsChartProps>
           <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-sm bg-brand-600" />
-              Avg Monthly Volume
+              Avg Monthly Searches
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
-              Relative Interest (0–100)
-            </span>
+            {hasAnyTrendsData && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-ss-accent" />
+                Relative Interest (0–100)
+              </span>
+            )}
           </div>
 
           <select
@@ -189,24 +227,29 @@ export const PropertySearchTrendsChart: React.FC<PropertySearchTrendsChartProps>
                 <text x={padL - 8} y={y + 3} textAnchor="end" fontSize="10" fill="#64748b">
                   {volTick.toLocaleString()}
                 </text>
-                <text x={W - padR + 8} y={y + 3} textAnchor="start" fontSize="10" fill="#b45309">
-                  {intTick}
-                </text>
+                {hasAnyTrendsData && (
+                  <text x={W - padR + 8} y={y + 3} textAnchor="start" fontSize="10" fill="#E88B32">
+                    {intTick}
+                  </text>
+                )}
               </g>
             );
           })}
 
           <text x={padL - 8} y={12} textAnchor="end" fontSize="9.5" fontWeight="600" fill="#475569">
-            Volume
+            Searches
           </text>
-          <text x={W - padR + 8} y={12} textAnchor="start" fontSize="9.5" fontWeight="600" fill="#b45309">
-            0–100
-          </text>
+          {hasAnyTrendsData && (
+            <text x={W - padR + 8} y={12} textAnchor="start" fontSize="9.5" fontWeight="600" fill="#E88B32">
+              0–100
+            </text>
+          )}
 
           {series.map((pt, idx) => {
             const cx = xCenter(idx);
             const barH = pt.avgVolume !== null ? (pt.avgVolume / volCeil) * plotH : 0;
             const barY = padT + plotH - barH;
+            const showLabel = idx % labelStride === 0 || idx === series.length - 1;
             return (
               <g key={pt.period}>
                 {pt.avgVolume !== null && (
@@ -216,34 +259,38 @@ export const PropertySearchTrendsChart: React.FC<PropertySearchTrendsChartProps>
                       y={barY}
                       width={barW}
                       height={Math.max(2, barH)}
-                      rx="4"
-                      fill="#1558c4"
-                      opacity="0.88"
+                      rx="3"
+                      fill="#174C36"
+                      opacity="0.92"
                     />
-                    <text
-                      x={cx}
-                      y={barY - 6}
-                      textAnchor="middle"
-                      fontSize="10.5"
-                      fontWeight="600"
-                      fill="#0f172a"
-                    >
-                      {pt.avgVolume.toLocaleString()}
-                    </text>
+                    {showLabel && (
+                      <text
+                        x={cx}
+                        y={barY - 5}
+                        textAnchor="middle"
+                        fontSize="9.5"
+                        fontWeight="600"
+                        fill="#172B3A"
+                      >
+                        {pt.avgVolume.toLocaleString()}
+                      </text>
+                    )}
                   </>
                 )}
-                <text x={cx} y={H - 10} textAnchor="middle" fontSize="11" fontWeight="600" fill="#334155">
-                  {pt.label}
-                </text>
+                {showLabel && (
+                  <text x={cx} y={H - 12} textAnchor="middle" fontSize="10" fontWeight="500" fill="#334155">
+                    {pt.label}
+                  </text>
+                )}
               </g>
             );
           })}
 
-          {linePath && (
+          {hasAnyTrendsData && linePath && (
             <path
               d={linePath}
               fill="none"
-              stroke="#f59e0b"
+              stroke="#E88B32"
               strokeWidth="2.5"
               strokeLinecap="round"
               strokeLinejoin="round"

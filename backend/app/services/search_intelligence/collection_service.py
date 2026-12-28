@@ -78,24 +78,36 @@ def _persist_metric_if_new(
     db: Session,
     *,
     keyword_id: int,
-    location_id: int,
+    location_id: Optional[int],
     research_run_id: Optional[int],
     search_period: str,
     average_monthly_searches: Optional[int],
+    google_reported_avg_searches: Optional[int] = None,
     competition_level: Optional[str],
     competition_index,
     low_top_of_page_bid_micros: Optional[int] = None,
     high_top_of_page_bid_micros: Optional[int] = None,
+    currency_code: Optional[str] = None,
+    geo_scope: Optional[str] = None,
+    geo_target_constant: Optional[str] = None,
+    language_constant: Optional[str] = None,
+    search_network: Optional[str] = None,
+    is_snapshot_estimate: bool = True,
     trend_interest,
     source_type: str,
     provenance: str,
     collected_at: datetime,
 ) -> bool:
     """Insert a KeywordMetric unless (keyword_id, location_id, search_period, source_type) exists."""
+    loc_filter = (
+        KeywordMetric.location_id.is_(None)
+        if location_id is None
+        else (KeywordMetric.location_id == location_id)
+    )
     existing = db.scalar(
         select(KeywordMetric).where(
             KeywordMetric.keyword_id == keyword_id,
-            KeywordMetric.location_id == location_id,
+            loc_filter,
             KeywordMetric.search_period == search_period,
             KeywordMetric.source_type == source_type,
         )
@@ -108,6 +120,21 @@ def _persist_metric_if_new(
         if existing.high_top_of_page_bid_micros is None and high_top_of_page_bid_micros is not None:
             existing.high_top_of_page_bid_micros = high_top_of_page_bid_micros
             updated = True
+        if existing.google_reported_avg_searches is None and google_reported_avg_searches is not None:
+            existing.google_reported_avg_searches = google_reported_avg_searches
+            updated = True
+        if existing.geo_target_constant is None and geo_target_constant is not None:
+            existing.geo_target_constant = geo_target_constant
+            updated = True
+        if existing.language_constant is None and language_constant is not None:
+            existing.language_constant = language_constant
+            updated = True
+        if existing.search_network is None and search_network is not None:
+            existing.search_network = search_network
+            updated = True
+        if existing.currency_code is None and currency_code is not None:
+            existing.currency_code = currency_code
+            updated = True
         if updated:
             db.flush()
         return False
@@ -119,10 +146,17 @@ def _persist_metric_if_new(
             research_run_id=research_run_id,
             search_period=search_period,
             average_monthly_searches=average_monthly_searches,
+            google_reported_avg_searches=google_reported_avg_searches,
             competition_level=competition_level,
             competition_index=competition_index,
             low_top_of_page_bid_micros=low_top_of_page_bid_micros,
             high_top_of_page_bid_micros=high_top_of_page_bid_micros,
+            currency_code=currency_code,
+            geo_scope=geo_scope,
+            geo_target_constant=geo_target_constant,
+            language_constant=language_constant,
+            search_network=search_network,
+            is_snapshot_estimate=is_snapshot_estimate,
             trend_interest=trend_interest,
             source_type=source_type,
             provenance=provenance[:255],
@@ -137,12 +171,18 @@ def persist_google_ads_results(
     db: Session,
     results: list[GoogleAdsKeywordMetricResult],
     *,
-    location: MonitoredLocation,
+    location: Optional[MonitoredLocation],
     research_run_id: Optional[int] = None,
+    geo_target_constant: Optional[str] = None,
+    language_constant: Optional[str] = None,
+    search_network: Optional[str] = None,
+    currency_code: Optional[str] = None,
     default_category: str = "Residential Plots",
 ) -> tuple[int, int, int]:
-    """Persist Google Ads results (and create missing keywords if needed) for a location.
+    """Persist Google Ads results cleanly, preserving city-wide vs corridor scope.
 
+    When location is None, metrics are stored with location_id=None and geo_scope='city_wide'
+    so generic Chennai keywords never contaminate a specific corridor.
     Returns (keywords_created, metrics_saved, duplicates_skipped).
     """
     now = datetime.now(timezone.utc)
@@ -160,12 +200,18 @@ def persist_google_ads_results(
         norm = normalize_keyword(clean_kw)
         kw_obj = existing_kws.get(norm)
         if kw_obj is None:
+            kw_type = "corridor_specific" if location is not None else "city_wide"
             kw_obj = KeywordMaster(
                 keyword=clean_kw,
                 normalized_keyword=norm,
                 category=default_category,
-                description=f"Discovered via Google Ads Keyword Research for {location.name}.",
-                location_id=location.id,
+                description=(
+                    f"Discovered via Google Ads Keyword Research for {location.name}."
+                    if location is not None
+                    else "Discovered via Google Ads Keyword Research (city-wide Chennai scope)."
+                ),
+                location_id=location.id if location is not None else None,
+                keyword_type=kw_type,
                 is_active=True,
             )
             db.add(kw_obj)
@@ -173,19 +219,32 @@ def persist_google_ads_results(
             existing_kws[norm] = kw_obj
             keywords_created += 1
 
+        # Respect existing city-wide keywords: never attribute them to a specific corridor
+        target_loc_id = location.id if (location is not None and kw_obj.location_id is not None) else (
+            kw_obj.location_id if kw_obj.location_id is not None else None
+        )
+        geo_scope = "corridor_specific" if target_loc_id is not None else "city_wide"
+
         if item.monthly_volumes:
             for mv in item.monthly_volumes:
                 inserted = _persist_metric_if_new(
                     db,
                     keyword_id=kw_obj.id,
-                    location_id=location.id,
+                    location_id=target_loc_id,
                     research_run_id=research_run_id,
                     search_period=mv.search_period,
                     average_monthly_searches=mv.monthly_searches,
+                    google_reported_avg_searches=item.average_monthly_searches,
                     competition_level=item.competition_level,
                     competition_index=item.competition_index,
                     low_top_of_page_bid_micros=item.low_top_of_page_bid_micros,
                     high_top_of_page_bid_micros=item.high_top_of_page_bid_micros,
+                    currency_code=currency_code,
+                    geo_scope=geo_scope,
+                    geo_target_constant=geo_target_constant,
+                    language_constant=language_constant,
+                    search_network=search_network,
+                    is_snapshot_estimate=True,
                     trend_interest=None,
                     source_type=item.source_type,
                     provenance=item.provenance,
@@ -199,14 +258,21 @@ def persist_google_ads_results(
             inserted = _persist_metric_if_new(
                 db,
                 keyword_id=kw_obj.id,
-                location_id=location.id,
+                location_id=target_loc_id,
                 research_run_id=research_run_id,
                 search_period="rolling_12m",
                 average_monthly_searches=item.average_monthly_searches,
+                google_reported_avg_searches=item.average_monthly_searches,
                 competition_level=item.competition_level,
                 competition_index=item.competition_index,
                 low_top_of_page_bid_micros=item.low_top_of_page_bid_micros,
                 high_top_of_page_bid_micros=item.high_top_of_page_bid_micros,
+                currency_code=currency_code,
+                geo_scope=geo_scope,
+                geo_target_constant=geo_target_constant,
+                language_constant=language_constant,
+                search_network=search_network,
+                is_snapshot_estimate=True,
                 trend_interest=None,
                 source_type=item.source_type,
                 provenance=item.provenance,
