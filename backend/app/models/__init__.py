@@ -28,6 +28,8 @@ from app.models.research_engine import (
     TenderStatusHistory,
 )
 from app.models.search_intelligence import (
+    CompetitorBrand,
+    CompetitorProject,
     KeywordMaster,
     KeywordMetric,
     KeywordResearchRun,
@@ -46,6 +48,8 @@ __all__ = [
     "AutomationSchedule",
     "BulkResearchJob",
     "BulkResearchJobItem",
+    "CompetitorBrand",
+    "CompetitorProject",
     "InfrastructureProject",
     "InfrastructureSource",
     "KeywordMaster",

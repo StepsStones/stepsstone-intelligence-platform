@@ -48,21 +48,35 @@ class KeywordLocationStats:
     keyword_id: int
     keyword: str
     category: str
-    location_id: int
+    location_id: Optional[int]
     location_name: str
     source_types: list[str]
     provenance_notes: list[str]
     distinct_periods: list[str]
     latest_avg_monthly_searches: Optional[int]
     mean_avg_monthly_searches: Optional[Decimal]
-    volume_change_pct: Optional[Decimal]
-    latest_trend_interest: Optional[Decimal]
-    mean_trend_interest: Optional[Decimal]
-    trend_point_delta: Optional[Decimal]
-    latest_competition_level: Optional[str]
-    latest_competition_index: Optional[Decimal]
-    trend_direction: str
-    score_breakdown: OpportunityScoreBreakdown
+    google_reported_avg_searches: Optional[int] = None
+    volume_change_pct: Optional[Decimal] = None
+    latest_trend_interest: Optional[Decimal] = None
+    mean_trend_interest: Optional[Decimal] = None
+    trend_point_delta: Optional[Decimal] = None
+    latest_competition_level: Optional[str] = None
+    latest_competition_index: Optional[Decimal] = None
+    trend_direction: str = TrendDirection.INSUFFICIENT_DATA.value
+    score_breakdown: Optional[OpportunityScoreBreakdown] = None
+    keyword_type: str = "city_wide"
+    geo_scope: Optional[str] = None
+    geo_target_constant: Optional[str] = None
+    language_constant: Optional[str] = None
+    currency_code: Optional[str] = None
+    observed_period_growth_pct: Optional[Decimal] = None
+    mom_growth_pct: Optional[Decimal] = None
+    three_month_change_pct: Optional[Decimal] = None
+    yoy_growth_pct: Optional[Decimal] = None
+    is_low_volume_volatile: bool = False
+    latest_low_bid_micros: Optional[int] = None
+    latest_high_bid_micros: Optional[int] = None
+    last_collected_at: Optional[str] = None
 
 
 @dataclass
@@ -123,6 +137,8 @@ def _compute_confidence(
     has_volume: bool,
     has_competition: bool,
     has_trends: bool,
+    geo_target_constant: Optional[str] = None,
+    completeness_ratio: Optional[float] = None,
 ) -> Decimal:
     if not source_types or distinct_period_count == 0:
         return Decimal("0.00")
@@ -150,7 +166,16 @@ def _compute_confidence(
         completeness += Decimal("0.10")
 
     total = min(Decimal("1.00"), src_score + depth_score + completeness)
-    return total.quantize(Decimal("0.01"))
+
+    # Apply honest geographic-specificity & monthly-completeness adjustments when provided
+    if completeness_ratio is not None:
+        ratio = max(0.0, min(1.0, completeness_ratio))
+        total = total * Decimal(str(round(0.55 + 0.45 * ratio, 4)))
+    if geo_target_constant == "geoTargetConstants/20469":
+        # State-level geo is broader than Chennai city geo; reflect lower locality specificity
+        total = total - Decimal("0.08")
+
+    return max(Decimal("0.00"), min(Decimal("1.00"), total)).quantize(Decimal("0.01"))
 
 
 def _determine_trend_from_series(
@@ -225,6 +250,52 @@ def _determine_trend_from_series(
 
     direction = vol_direction or trends_direction or TrendDirection.INSUFFICIENT_DATA.value
     return direction, vol_change_pct, trend_delta
+
+
+def _compute_period_growth_metrics(
+    metrics: list[KeywordMetric],
+) -> tuple[Optional[Decimal], Optional[Decimal], Optional[Decimal]]:
+    """Compute MoM, 3-month, and YoY growth strictly from Google Ads monthly series.
+
+    Never treats missing periods as zero; returns None when comparable periods are absent.
+    """
+    monthly: dict[str, int] = {}
+    for m in metrics:
+        if (
+            m.source_type == SearchSourceType.GOOGLE_ADS_API.value
+            and m.average_monthly_searches is not None
+            and len(m.search_period) == 7
+            and m.search_period[4] == "-"
+        ):
+            monthly[m.search_period] = m.average_monthly_searches
+
+    if len(monthly) < 2:
+        return None, None, None
+
+    sorted_periods = sorted(monthly.keys())
+    latest_p = sorted_periods[-1]
+    latest_val = monthly[latest_p]
+
+    def _pct(curr: int, prev: Optional[int]) -> Optional[Decimal]:
+        if prev is None or prev <= 0:
+            return None
+        return (Decimal(curr - prev) / Decimal(prev) * Decimal("100")).quantize(Decimal("0.01"))
+
+    def _shift_month(ym: str, delta_months: int) -> str:
+        y = int(ym[:4])
+        mo = int(ym[5:7]) + delta_months
+        while mo <= 0:
+            mo += 12
+            y -= 1
+        while mo > 12:
+            mo -= 12
+            y += 1
+        return f"{y:04d}-{mo:02d}"
+
+    mom = _pct(latest_val, monthly.get(_shift_month(latest_p, -1)))
+    three_mo = _pct(latest_val, monthly.get(_shift_month(latest_p, -3)))
+    yoy = _pct(latest_val, monthly.get(_shift_month(latest_p, -12)))
+    return mom, three_mo, yoy
 
 
 def compute_opportunity_score(
@@ -370,26 +441,35 @@ def aggregate_search_dataset(
         else (all_periods[0] if all_periods else "no_data")
     )
 
-    # Group metrics by (keyword_id, location_id)
-    grouped: dict[tuple[int, int], list[KeywordMetric]] = {}
+    # Group metrics by (keyword_id, location_id) — preserving NULL location_id for city-wide keywords
+    grouped: dict[tuple[int, Optional[int]], list[KeywordMetric]] = {}
     for m in metrics:
-        if m.keyword_id in kw_by_id and m.location_id in loc_by_id:
-            grouped.setdefault((m.keyword_id, m.location_id), []).append(m)
+        if m.keyword_id not in kw_by_id:
+            continue
+        if m.location_id is not None and m.location_id not in loc_by_id:
+            continue
+        grouped.setdefault((m.keyword_id, m.location_id), []).append(m)
 
     kw_loc_stats: list[KeywordLocationStats] = []
     for (kw_id, loc_id), grp in grouped.items():
         kw = kw_by_id[kw_id]
-        loc = loc_by_id[loc_id]
+        loc = loc_by_id.get(loc_id) if loc_id is not None else None
+        loc_display_name = loc.name if loc is not None else "Chennai (City-Wide)"
         periods = sorted({m.search_period for m in grp})
         sources = sorted({m.source_type for m in grp})
         provenance_notes = sorted({m.provenance for m in grp})
 
         vols = [m.average_monthly_searches for m in grp if m.average_monthly_searches is not None]
+        g_avgs = [m.google_reported_avg_searches for m in grp if m.google_reported_avg_searches is not None]
         trends = [Decimal(str(m.trend_interest)) for m in grp if m.trend_interest is not None]
         comp_indices = [
             Decimal(str(m.competition_index)) for m in grp if m.competition_index is not None
         ]
         comp_levels = [m.competition_level for m in grp if m.competition_level]
+        currencies = [m.currency_code for m in grp if m.currency_code]
+        geo_scopes = [m.geo_scope for m in grp if m.geo_scope]
+        geo_targets = [m.geo_target_constant for m in grp if m.geo_target_constant]
+        lang_consts = [m.language_constant for m in grp if m.language_constant]
 
         mean_vol = (
             (Decimal(sum(vols)) / Decimal(len(vols))).quantize(Decimal("0.01"))
@@ -405,6 +485,12 @@ def aggregate_search_dataset(
         latest_comp_lvl = comp_levels[-1] if comp_levels else None
 
         direction, vol_pct, trend_delta = _determine_trend_from_series(grp)
+        mom_pct, three_mo_pct, yoy_pct = _compute_period_growth_metrics(grp)
+        # Flag low-volume volatility: Google Ads rounds small volumes to buckets of 10
+        is_low_vol_volatile = bool(vols and vols[0] < 100 and vol_pct is not None)
+        bid_lows = [m.low_top_of_page_bid_micros for m in grp if m.low_top_of_page_bid_micros is not None]
+        bid_highs = [m.high_top_of_page_bid_micros for m in grp if m.high_top_of_page_bid_micros is not None]
+        collected_ts = [m.collected_at.isoformat() for m in grp if m.collected_at is not None]
         conf = _compute_confidence(
             source_types=set(sources),
             distinct_period_count=len(periods),
@@ -427,14 +513,16 @@ def aggregate_search_dataset(
                 keyword_id=kw.id,
                 keyword=kw.keyword,
                 category=kw.category,
-                location_id=loc.id,
-                location_name=loc.name,
+                location_id=loc.id if loc is not None else None,
+                location_name=loc_display_name,
                 source_types=sources,
                 provenance_notes=provenance_notes,
                 distinct_periods=periods,
                 latest_avg_monthly_searches=vols[-1] if vols else None,
                 mean_avg_monthly_searches=mean_vol,
+                google_reported_avg_searches=g_avgs[-1] if g_avgs else None,
                 volume_change_pct=vol_pct,
+                observed_period_growth_pct=vol_pct,
                 latest_trend_interest=trends[-1] if trends else None,
                 mean_trend_interest=mean_trend,
                 trend_point_delta=trend_delta,
@@ -442,6 +530,18 @@ def aggregate_search_dataset(
                 latest_competition_index=latest_comp_idx,
                 trend_direction=direction,
                 score_breakdown=breakdown,
+                keyword_type=kw.keyword_type,
+                geo_scope=geo_scopes[-1] if geo_scopes else ("corridor_specific" if loc is not None else "city_wide"),
+                geo_target_constant=geo_targets[-1] if geo_targets else None,
+                language_constant=lang_consts[-1] if lang_consts else None,
+                currency_code=currencies[-1] if currencies else None,
+                mom_growth_pct=mom_pct,
+                three_month_change_pct=three_mo_pct,
+                yoy_growth_pct=yoy_pct,
+                is_low_volume_volatile=is_low_vol_volatile,
+                latest_low_bid_micros=bid_lows[-1] if bid_lows else None,
+                latest_high_bid_micros=bid_highs[-1] if bid_highs else None,
+                last_collected_at=max(collected_ts) if collected_ts else None,
             )
         )
 
@@ -485,6 +585,17 @@ def aggregate_search_dataset(
             if loc_trends
             else None
         )
+        loc_geos = [m.geo_target_constant for m in loc_metrics if m.geo_target_constant]
+        primary_loc_geo = loc_geos[-1] if loc_geos else None
+        loc_assigned_count = max(1, len(loc_stats))
+        loc_with_monthly = len(
+            {
+                m.keyword_id
+                for m in loc_metrics
+                if m.search_period != "rolling_12m" and m.average_monthly_searches is not None
+            }
+        )
+        loc_completeness_ratio = loc_with_monthly / loc_assigned_count if loc_stats else 0.0
         loc_conf = _compute_confidence(
             source_types=loc_sources,
             distinct_period_count=len(loc_periods),
@@ -493,6 +604,8 @@ def aggregate_search_dataset(
                 m.competition_index is not None or m.competition_level for m in loc_metrics
             ),
             has_trends=bool(loc_trends),
+            geo_target_constant=primary_loc_geo,
+            completeness_ratio=loc_completeness_ratio if loc_stats else None,
         )
         loc_comp_idxs = [
             Decimal(str(m.competition_index))
@@ -583,7 +696,7 @@ def aggregate_search_dataset(
         analysis_period=resolved_period,
         total_metrics=len(metrics),
         total_keywords_with_data=len({s.keyword_id for s in kw_loc_stats}),
-        total_locations_with_data=len({s.location_id for s in kw_loc_stats}),
+        total_locations_with_data=len({s.location_id for s in kw_loc_stats if s.location_id is not None}),
         source_types_present=sorted({m.source_type for m in metrics}),
         keyword_location_stats=kw_loc_stats,
         location_summaries=location_summaries,

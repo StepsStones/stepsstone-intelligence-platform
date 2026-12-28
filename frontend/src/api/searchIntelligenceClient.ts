@@ -90,6 +90,9 @@ export const searchIntelligenceClient = {
 
   listLocations: () => searchRequest<SearchLocationSummaryRead[]>("/locations"),
 
+  getLocationKeywordRanking: (locationId: number) =>
+    searchRequest<Record<string, any>>(`/locations/${locationId}/keywords`),
+
   listMetrics: (filters: MetricFilters) => {
     const params = new URLSearchParams();
     if (filters.q.trim()) params.set("q", filters.q.trim());
@@ -160,6 +163,134 @@ export const searchIntelligenceClient = {
     persist?: boolean;
   }) =>
     searchRequest<GoogleAdsHistoricalMetricsResponse>("/google-ads/historical-metrics", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getExecutiveOverview: () =>
+    searchRequest<Record<string, any>>("/analytics/overview"),
+
+  getFilteredTrends: (params: {
+    category?: string;
+    location_id?: number;
+    keyword_type?: string;
+    date_from?: string;
+    date_to?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.category) qs.set("category", params.category);
+    if (params.location_id !== undefined) qs.set("location_id", String(params.location_id));
+    if (params.keyword_type) qs.set("keyword_type", params.keyword_type);
+    if (params.date_from) qs.set("date_from", params.date_from);
+    if (params.date_to) qs.set("date_to", params.date_to);
+    return searchRequest<Record<string, any>>(`/analytics/trends?${qs.toString()}`);
+  },
+
+  getDeterministicInsights: () =>
+    searchRequest<Record<string, any>>("/insights/deterministic"),
+
+  estimateCollection: (batchSize = 20, onlyUncollected = true) =>
+    searchRequest<Record<string, any>>(
+      `/collection/estimate?batch_size=${batchSize}&only_uncollected=${onlyUncollected}`,
+      { method: "POST" }
+    ),
+
+  listCompetitors: () =>
+    searchRequest<{
+      brands: Array<{
+        name: string;
+        is_own_brand: boolean;
+        segment: string;
+        tracked_keywords: string[];
+        tracked_keyword_count: number;
+        has_metrics: boolean;
+        avg_monthly_searches: number | null;
+      }>;
+      disclaimer: string;
+    }>("/competitors"),
+
+  exportMetricsCsvUrl: () => `${API_BASE}/export/metrics.csv`,
+  exportReportPdfUrl: () => `${API_BASE}/export/report.pdf`,
+  exportReportExcelUrl: () => `${API_BASE}/export/report.xlsx`,
+
+  downloadExportFile: async (
+    endpoint: "/export/report.xlsx" | "/export/report.pdf" | "/export/metrics.csv",
+    fallbackFilename: string
+  ): Promise<{ filename: string; sizeBytes: number }> => {
+    const res = await fetch(`${API_BASE}${endpoint}`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      let detail = `Download failed (HTTP ${res.status})`;
+      if (res.status === 401) {
+        detail = "Your session has expired. Please sign in again to download reports.";
+      } else {
+        try {
+          const body: unknown = await res.json();
+          if (body && typeof body === "object" && "detail" in body) {
+            const raw = (body as { detail: unknown }).detail;
+            detail = typeof raw === "string" ? raw : JSON.stringify(raw);
+          }
+        } catch {
+          // Ignore non-JSON error payloads
+        }
+      }
+      throw new Error(detail);
+    }
+
+    const disp = res.headers.get("content-disposition") || "";
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    const filename = match ? match[1] : fallbackFilename;
+
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error("The server returned an empty file.");
+    }
+
+    const url = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return { filename, sizeBytes: blob.size };
+  },
+
+  checkCustomKeywordsCache: (payload: {
+    keywords: string[];
+    location_id?: number | null;
+    geo_target_constant: string;
+  }) =>
+    searchRequest<Record<string, any>>("/custom-keywords/check-cache", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  researchCustomKeywords: (payload: {
+    keywords: string[];
+    location_id?: number | null;
+    geo_target_constant: string;
+    include_related: boolean;
+    confirmed: boolean;
+  }) =>
+    searchRequest<Record<string, any>>("/custom-keywords/research", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  saveCustomKeywords: (payload: { items: Array<Record<string, any>> }) =>
+    searchRequest<{
+      saved_count: number;
+      skipped_duplicates: string[];
+      metrics_saved: number;
+      saved_keywords: Array<Record<string, any>>;
+    }>("/custom-keywords/save", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

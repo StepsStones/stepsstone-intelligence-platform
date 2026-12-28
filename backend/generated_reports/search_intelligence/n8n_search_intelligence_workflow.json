@@ -1,0 +1,80 @@
+{
+  "name": "StepsStone — Module 2 Search Intelligence (15-Day Read-Only)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "trigger-schedule",
+      "name": "Every 15 Days (Disabled by Default)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [120, 260],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "days", "daysInterval": 15 }]
+        }
+      }
+    },
+    {
+      "id": "preflight-status",
+      "name": "1. Preflight & Freshness Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [360, 260],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.STEPSSTONE_API_BASE}}/search-intelligence/automation/status"
+      }
+    },
+    {
+      "id": "estimate-collection",
+      "name": "2. Dry-Run Collection Estimate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [600, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.STEPSSTONE_API_BASE}}/search-intelligence/automation/preview"
+      }
+    },
+    {
+      "id": "run-pipeline",
+      "name": "3. Execute Collection, Reports & Delivery",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.STEPSSTONE_API_BASE}}/search-intelligence/automation/run",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Webhook-Secret",
+              "value": "={{$env.N8N_WEBHOOK_SECRET}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"dry_run\": true, \"generate_reports\": true, \"send_email\": false }"
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Days (Disabled by Default)": {
+      "main": [[{ "node": "1. Preflight & Freshness Check", "type": "main", "index": 0 }]]
+    },
+    "1. Preflight & Freshness Check": {
+      "main": [[{ "node": "2. Dry-Run Collection Estimate", "type": "main", "index": 0 }]]
+    },
+    "2. Dry-Run Collection Estimate": {
+      "main": [[{ "node": "3. Execute Collection, Reports & Delivery", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "note": "No credentials or secrets embedded. Configure STEPSSTONE_API_BASE and N8N_WEBHOOK_SECRET in n8n environment variables. Disabled by default until approved."
+  }
+}

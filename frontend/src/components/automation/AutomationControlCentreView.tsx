@@ -29,6 +29,7 @@ import type {
 } from "../../types/intelligence";
 import { AutomationCharts } from "./AutomationCharts";
 import { ExecutionDetailModal } from "./ExecutionDetailModal";
+import { SearchIntelligenceAutomationPanel } from "./SearchIntelligenceAutomationPanel";
 
 function formatUtc(ts: string | null | undefined): string {
   if (!ts) return "Not scheduled / unavailable";
@@ -1576,6 +1577,8 @@ export const AutomationControlCentreView: React.FC = () => {
           )
         }
       />
+
+      <SearchIntelligenceAutomationPanel />
     </div>
   );
 };
